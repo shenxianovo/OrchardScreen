@@ -31,7 +31,7 @@ internal sealed class DiscoverySession(
             {
                 while (!token.IsCancellationRequested)
                 {
-                    var lists = await Task.WhenAll(nearby(token), tailscale(token));
+                    var lists = await Task.WhenAll(Round(nearby, token), Round(tailscale, token));
                     token.ThrowIfCancellationRequested();
                     Changed?.Invoke(lists[0], TailscaleMacFinder.Without(lists[1], lists[0]));
                     if (!await timer.WaitForNextTickAsync(token)) break;
@@ -39,6 +39,14 @@ internal sealed class DiscoverySession(
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         });
+    }
+
+    // Without a usable network the launcher still works by address; the next round tries again.
+    private static async Task<IReadOnlyList<NearbyMac>> Round(Func<CancellationToken, Task<IReadOnlyList<NearbyMac>>> find,
+        CancellationToken ct)
+    {
+        try { return await find(ct); }
+        catch (Exception error) when (error is not OperationCanceledException || !ct.IsCancellationRequested) { return []; }
     }
 
     internal async Task StopAsync()

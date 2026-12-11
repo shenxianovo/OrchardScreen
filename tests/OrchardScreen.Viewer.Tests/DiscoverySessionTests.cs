@@ -8,7 +8,7 @@ namespace OrchardScreen.Viewer.Tests;
 public class DiscoverySessionTests
 {
     private static readonly NearbyMac Nearby = new("Desk", "desk.local", 5900, [IPAddress.Loopback]);
-    private static readonly NearbyMac Tailnet = new("Desk", "desk.tail.ts.net", 5900, [IPAddress.Parse("100.64.0.1")], NearbySource.Tailscale);
+    private static readonly NearbyMac Tailnet = new("Studio", "studio.tail.ts.net", 5900, [IPAddress.Parse("100.64.0.1")], NearbySource.Tailscale);
 
     [Fact(Timeout = 10000)]
     public async Task ReplacesBothListsWhenARoundFinishes()
@@ -70,5 +70,29 @@ public class DiscoverySessionTests
         await published.Task.WaitAsync(ct);
         await session.StopAsync();
         Assert.Equal(2, rounds);
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task AFailedRoundDoesNotEndDiscovery()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var updates = Channel.CreateUnbounded<IReadOnlyList<NearbyMac>>();
+        int round = 0;
+        var session = new DiscoverySession(_ => Interlocked.Increment(ref round) == 1
+                ? throw new System.Net.NetworkInformation.NetworkInformationException()
+                : Task.FromResult<IReadOnlyList<NearbyMac>>([Nearby]),
+            _ => Task.FromResult<IReadOnlyList<NearbyMac>>([]), TimeSpan.FromMilliseconds(10));
+        session.Changed += (local, _) => updates.Writer.TryWrite(local);
+        session.Start();
+        try
+        {
+            // The failed round shows no Macs; the next one finds them.
+            Assert.Empty(await updates.Reader.ReadAsync(ct));
+            Assert.Equal([Nearby], await updates.Reader.ReadAsync(ct));
+        }
+        finally { await session.StopAsync(); }
+        session.Start();
+        Assert.Equal([Nearby], await updates.Reader.ReadAsync(ct));
+        await session.StopAsync();
     }
 }

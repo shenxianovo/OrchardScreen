@@ -71,13 +71,18 @@ public static class TailscaleMacFinder
     }
 
     /// <summary>The Tailscale Macs that aren't already on the local network list, where the direct path is faster.
-    /// A Mac matches by its host name or by any shared address.</summary>
+    /// A Mac matches by a shared address, its full host name, or its local host name: <c>studio.local</c> on the
+    /// network is Tailscale's <c>studio</c>. Two different Macs with the same local name, one on each, show once;
+    /// the other is still reachable by address.</summary>
     public static IReadOnlyList<NearbyMac> Without(IReadOnlyList<NearbyMac> tailscale, IReadOnlyList<NearbyMac> nearby)
     {
-        var names = nearby.Select(m => m.HostName.TrimEnd('.')).Where(name => name.Contains('.'))
+        static string Full(string host) => host.TrimEnd('.');
+        static string Label(string host) => Full(host).Split('.')[0];
+        var names = nearby.SelectMany(m => new[] { Full(m.HostName), Label(m.HostName) })
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var addresses = nearby.SelectMany(m => m.Addresses).ToHashSet();
-        return [.. tailscale.Where(m => !names.Contains(m.HostName.TrimEnd('.')) && !m.Addresses.Any(addresses.Contains))];
+        return [.. tailscale.Where(m => !names.Contains(Full(m.HostName)) && !names.Contains(Label(m.HostName)) &&
+            !names.Contains(m.Name) && !m.Addresses.Any(addresses.Contains))];
     }
 
     /// <summary>Runs the Tailscale command line, with arguments as a list and no shell; null without Tailscale.</summary>

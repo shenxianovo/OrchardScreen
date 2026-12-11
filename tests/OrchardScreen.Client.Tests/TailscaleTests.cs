@@ -128,7 +128,8 @@ public class TailscaleTests
             new NearbyMac("Desk", "desk.local", 5900, [IPAddress.Parse("100.64.0.12")]),
         };
 
-        Assert.Equal(["Studio", "Office"], TailscaleMacFinder.Without(tailnet, nearby).Select(m => m.Name));
+        // Studio is the same Mac by its local host name, Falco's by its full name, and Laptop by a shared address.
+        Assert.Equal(["Office"], TailscaleMacFinder.Without(tailnet, nearby).Select(m => m.Name));
         Assert.Equal(4, TailscaleMacFinder.Without(tailnet, []).Count);
     }
 

@@ -197,7 +197,11 @@ internal sealed class RemoteView : Control
 
     private double RenderScaling => TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
 
-    private Viewport View() => View(Presentation);
+    // False while a resize transition draws the old picture: it no longer matches the Mac's coordinates.
+    private bool interactive = true;
+
+    /// <summary>Where pointer and drop positions map; nothing while a resize transition shows the old picture.</summary>
+    private Viewport InputView() => interactive ? View(Presentation) : default;
 
     private Viewport View((PresentationRegion Region, int Width, int Height, bool Video) shown)
     {
@@ -296,6 +300,7 @@ internal sealed class RemoteView : Control
         bool ready = bitmap is not null && (shown.Video || !WaitingForVideo);
         var step = transition.Next(Stopwatch.GetTimestamp(), (shown.Width, shown.Height), ready, view, scale);
         if (!transition.HasSnapshot) ReleaseSnapshot();
+        interactive = snapshot is null || step.Stage == TransitionStage.None;
         if (snapshot is null || step.Stage == TransitionStage.None)
         {
             if (bitmap is not null) DrawPicture(context, bitmap, source, step.Rect, 1);
@@ -346,7 +351,8 @@ internal sealed class RemoteView : Control
             if (media.State is MediaState.Unavailable or MediaState.Failed) return;
             video = media;
             var framebuffer = owner.Framebuffer;
-            feed = new VideoFeed(media, (framebuffer.Width, framebuffer.Height), VideoChanged);
+            // Software only: there is no GPU interop path to draw an NVDEC frame without downloading it.
+            feed = new VideoFeed(media, (framebuffer.Width, framebuffer.Height), VideoChanged, backend: DecoderBackend.Software);
             videoState = state => { if (state == MediaState.Failed) EndVideo(media); };
             media.StateChanged += videoState;
             if (media.State == MediaState.Failed) EndVideoLocked();
@@ -370,7 +376,8 @@ internal sealed class RemoteView : Control
         video.StateChanged -= videoState;
         var ended = feed;
         (video, feed, videoState, videoComplete) = (null, null, null, false);
-        covered = [];
+        // The next feed starts a new canvas even at the same size: ApplyBatch rebuilds it when the staging is gone.
+        (covered, videoStaging, videoDirty) = ([], null, null);
         // Disposing waits for the decode worker, which may be waiting to report a change; never under videoGate.
         if (ended is not null) Task.Run(ended.Dispose);
     }
@@ -423,12 +430,7 @@ internal sealed class RemoteView : Control
         {
             if ((uint)strip.Strip >= covered.Length || (strip.Picture.Width, strip.Picture.Height) != (videoWidth, stripHeight)) continue;
             int top = strip.Strip * stripHeight, rows = Math.Min(stripHeight, videoHeight - top);
-            if (strip.Picture.IsHardware)
-            {
-                using var host = strip.Picture.Download();
-                YuvToBgra.Convert(host, videoStaging, videoWidth * 4, top, rows);
-            }
-            else YuvToBgra.Convert(strip.Picture, videoStaging, videoWidth * 4, top, rows);
+            YuvToBgra.Convert(strip.Picture, videoStaging, videoWidth * 4, top, rows);
             covered[strip.Strip] = true;
             videoDirty = videoDirty is { } known ? (Math.Min(known.Top, top), Math.Max(known.Bottom, top + rows)) : (top, top + rows);
         }
@@ -481,7 +483,7 @@ internal sealed class RemoteView : Control
         if (sender is null) return;
         var point = e.GetCurrentPoint(this);
         var next = Buttons(point.Properties);
-        var view = View();
+        var view = InputView();
         // A held button keeps its drag on the Mac even outside the picture, so a release always arrives.
         bool held = next != PointerButtons.None || buttons != PointerButtons.None;
         if (!view.Map(point.Position.X, point.Position.Y, clamp: held, out int x, out int y)) return;
@@ -502,7 +504,7 @@ internal sealed class RemoteView : Control
         e.Handled = true;
         if (sender is null) return;
         var position = e.GetPosition(this);
-        var view = View();
+        var view = InputView();
         if (!view.Map(position.X, position.Y, clamp: false, out int x, out int y)) return;
         bool touchpad = e.Delta.X % 1 != 0 || e.Delta.Y % 1 != 0;
         var vertical = wheel.Add((int)Math.Round(e.Delta.Y * WheelNotch), LinesPerNotch, horizontal: false, touchpad);
@@ -579,7 +581,7 @@ internal sealed class RemoteView : Control
     private void DragAt(DragEventArgs e)
     {
         var position = e.GetPosition(this);
-        var view = View();
+        var view = InputView();
         bool inside = view.Map(position.X, position.Y, clamp: false, out int x, out int y);
         e.DragEffects = inside ? DragDropEffects.Copy : DragDropEffects.None;
         drop!.Over(inside, x, y, view.Region);
@@ -590,7 +592,7 @@ internal sealed class RemoteView : Control
         dragGeneration++;
         if (drop is null) return;
         var position = e.GetPosition(this);
-        var view = View();
+        var view = InputView();
         bool inside = view.Map(position.X, position.Y, clamp: false, out int x, out int y);
         e.DragEffects = inside && drop.Accepting ? DragDropEffects.Copy : DragDropEffects.None;
         drop.Drop(inside, x, y, view.Region);

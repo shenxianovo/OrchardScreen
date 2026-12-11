@@ -19,9 +19,7 @@ public sealed partial class LauncherWindow : Window
     private readonly ViewerConnection connection = new();
     private bool savedPasswordShown, filling;
     private LauncherForm form;
-    private NearbyMacBrowser? nearby;
-    private readonly TailscaleMacFinder tailscale = new();
-    private CancellationTokenSource? nearbyStop;
+    private readonly DiscoverySession discovery = new();
     private static readonly DesktopResolution[] Resolutions =
         [DesktopResolution.MatchWindow, DesktopResolution.FullHd, DesktopResolution.Retina2x, DesktopResolution.UltraHd, DesktopResolution.MacMainDisplay];
 
@@ -33,19 +31,18 @@ public sealed partial class LauncherWindow : Window
         LoadSettings();
         ShowRecent();
         Opened += (_, _) => FocusFirstStep();
-        PropertyChanged += (_, e) =>
+        discovery.Changed += (macs, tailnet) => Dispatcher.UIThread.Post(() => ShowNearby(macs, tailnet));
+        PropertyChanged += async (_, e) =>
         {
             if (e.Property != IsVisibleProperty) return;
-            if (IsVisible) StartNearby();
-            else StopNearby();
+            if (IsVisible) discovery.Start();
+            else await discovery.StopAsync();
         };
+        if (IsVisible) discovery.Start();
         Closed += async (_, _) =>
         {
-            StopNearby();
-            nearby?.Dispose();
-            await connection.DisposeAsync();
+            await Task.WhenAll(discovery.StopAsync(), connection.DisposeAsync().AsTask());
         };
-        StartNearby();
     }
 
     private List<SavedHost> Recent => RecentList.ItemsSource as List<SavedHost> ?? [];
@@ -84,36 +81,8 @@ public sealed partial class LauncherWindow : Window
         catch (Exception error) when (error is DllNotFoundException or NotSupportedException or EntryPointNotFoundException) { return false; }
     }
 
-    // Searching only while the launcher shows keeps a long session from querying the network for hours.
-    private async void StartNearby()
+    private void ShowNearby(IReadOnlyList<NearbyMac> macs, IReadOnlyList<NearbyMac> tailnet)
     {
-        if (nearbyStop is not null) return;
-        try
-        {
-            if (nearby is null)
-            {
-                nearby = new NearbyMacBrowser();
-                nearby.Changed += _ => Dispatcher.UIThread.Post(ShowNearby);
-                tailscale.Changed += _ => Dispatcher.UIThread.Post(ShowNearby);
-            }
-            nearbyStop = new();
-            await Task.WhenAll(nearby.RunAsync(nearbyStop.Token), tailscale.RunAsync(nearbyStop.Token));
-        }
-        // Without a usable network the launcher still works by address.
-        catch (Exception error) when (error is System.Net.Sockets.SocketException or System.Net.NetworkInformation.NetworkInformationException) { }
-    }
-
-    private void StopNearby()
-    {
-        nearbyStop?.Cancel();
-        nearbyStop?.Dispose();
-        nearbyStop = null;
-    }
-
-    private void ShowNearby()
-    {
-        var macs = nearby is null ? new List<NearbyMac>() : new List<NearbyMac>(nearby.Macs);
-        var tailnet = new List<NearbyMac>(TailscaleMacFinder.Without(tailscale.Macs, macs));
         NearbyList.ItemsSource = macs;
         NearbySection.IsVisible = macs.Count > 0;
         TailscaleList.ItemsSource = tailnet;
@@ -250,11 +219,11 @@ public sealed partial class LauncherWindow : Window
         else PasswordBox.Focus();
     }
 
-    /// <summary>A Mac with a saved login connects like its Recent card; another one fills the form with its address.</summary>
     private void OnNearbyClick(object? sender, RoutedEventArgs e)
     {
         if (connection.IsConnecting || (sender as Control)?.DataContext is not NearbyMac mac) return;
-        if (HostStore.FindSaved(Recent, mac) is { } saved)
+        var login = HostStore.SelectDiscoveryLogin(Recent, mac);
+        if (login.Open is { } saved)
         {
             Open(saved);
             return;
@@ -262,10 +231,12 @@ public sealed partial class LauncherWindow : Window
         ClearForm();
         filling = true;
         AddressBox.Text = mac.Address;
+        UserBox.Text = login.PrefillUser ?? "";
         filling = false;
         form = new(null, false, mac.Name);
         UpdateFormHeader();
-        UserBox.Focus();
+        if (login.PrefillUser is not null) PasswordBox.Focus();
+        else UserBox.Focus();
     }
 
     private void OnEdit(object? sender, RoutedEventArgs e)

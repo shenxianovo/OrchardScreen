@@ -29,7 +29,7 @@ internal sealed class RemoteView : Control
     private const int LinesPerNotch = 3;
 
     private readonly Lock gate = new();
-    private readonly KeyboardState keys = new();
+    private readonly KeyboardState keys = new(LinuxKeyboard.Character);
     private readonly WheelAccumulator wheel = new();
     private readonly DispatcherTimer modifierTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private RfbSession? session;
@@ -41,7 +41,8 @@ internal sealed class RemoteView : Control
     private bool flushPosted;
     private WriteableBitmap? picture;
     private WriteableBitmap? cursorBitmap;
-    private ScaleMode scale;
+    // Linux always fits the picture to the window.
+    private const ScaleMode scale = ScaleMode.Fit;
     private PointerButtons buttons;
     private int lastX, lastY;
     private PresentationRegion lastRegion;
@@ -58,6 +59,10 @@ internal sealed class RemoteView : Control
     private (int Top, int Bottom)? videoDirty;
     private bool videoFlushPosted, videoComplete;
     private WriteableBitmap? videoPicture;
+    // Which picture to show, by the rules Windows uses: after video stops, its last picture stays until a complete
+    // framebuffer replaces it. Both guarded by videoGate.
+    private FrameSourceSelection sources;
+    private PresentationRegion? videoRegion;
 
     // Match window: the picture last captured for a resize transition. It is the framebuffer or video bitmap
     // itself, kept instead of disposed when a new size replaces it, so capturing never copies pixels.
@@ -67,15 +72,6 @@ internal sealed class RemoteView : Control
 
     public ModifierLayout Modifiers { get; set; }
 
-    public ScaleMode Scale
-    {
-        get => scale;
-        set
-        {
-            scale = value;
-            InvalidateVisual();
-        }
-    }
 
     /// <summary>A viewer shortcut (Ctrl+Alt+Shift with F, M, G or P) that stays on this PC.</summary>
     public event Action<LocalCommand>? LocalCommand;
@@ -169,9 +165,18 @@ internal sealed class RemoteView : Control
         {
             lock (videoGate)
             {
-                if (videoComplete && video is { State: MediaState.Active } && session is { } current)
-                    return (current.Layout is { } layout ? current.PresentedVideoRegion(layout, (videoWidth, videoHeight))
-                        : new(new(0, 0, videoWidth, videoHeight), videoWidth, videoHeight), videoWidth, videoHeight, true);
+                bool receiving = video is { State: MediaState.Active };
+                bool complete = receiving ? videoComplete : videoRegion.HasValue;
+                if (session is { } current && videoPicture is not null &&
+                    sources.SelectVideoCanvas(receiving, complete) == VideoCanvasUse.Present)
+                {
+                    var (width, height) = receiving ? (videoWidth, videoHeight) : (videoPicture.PixelSize.Width, videoPicture.PixelSize.Height);
+                    var shown = current.Layout is { } layout ? current.PresentedVideoRegion(layout, (width, height))
+                        : new(new(0, 0, width, height), width, height);
+                    videoRegion = FrameSourceSelection.CanvasRegion(shown, (width, height), videoRegion, receiving);
+                    return (videoRegion.Value, width, height, true);
+                }
+                videoRegion = null;
             }
             var region = FramebufferRegion;
             return (region, region.Pixels.Width, region.Pixels.Height, false);
@@ -213,6 +218,8 @@ internal sealed class RemoteView : Control
     private void Copy(FrameUpdate update)
     {
         var framebuffer = update.Framebuffer;
+        lock (videoGate)
+            sources = video is { State: not MediaState.Failed } ? new(framebuffer) : sources.FramebufferUpdated(framebuffer, framebuffer.IsComplete);
         var source = framebuffer.Bgra.Span;
         lock (gate)
         {
@@ -351,6 +358,7 @@ internal sealed class RemoteView : Control
             if (media.State is MediaState.Unavailable or MediaState.Failed) return;
             video = media;
             var framebuffer = owner.Framebuffer;
+            sources = new(framebuffer);
             // Software only: there is no GPU interop path to draw an NVDEC frame without downloading it.
             feed = new VideoFeed(media, (framebuffer.Width, framebuffer.Height), VideoChanged, backend: DecoderBackend.Software);
             videoState = state => { if (state == MediaState.Failed) EndVideo(media); };

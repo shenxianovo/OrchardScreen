@@ -27,7 +27,10 @@ jobs:
         with:
           dotnet-version: '11.0.100'
       - if: runner.os == 'Linux'
-        run: scripts/fetch-ffmpeg.sh
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+          scripts/fetch-ffmpeg.sh
       - if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/fetch-ffmpeg.ps1 -Runtime ${{ matrix.rid }}
@@ -43,6 +46,7 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: dotnet test --project tests/OrchardScreen.Windows.Tests -r ${{ matrix.rid }} -p:Platform=${{ matrix.platform }}
-      - if: runner.os == 'Windows'
+      # dotnet build doesn't run the NativeAOT compile and link that releases use.
+      - if: runner.os != 'macOS'
         shell: pwsh
         run: ./scripts/package-release.ps1 -Version 0.0.0 -Runtime ${{ matrix.rid }} -Output "$env:RUNNER_TEMP/package"

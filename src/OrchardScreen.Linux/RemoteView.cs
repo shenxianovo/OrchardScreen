@@ -113,8 +113,8 @@ internal sealed class RemoteView : Control
     public void Attach(RfbSession next)
     {
         session = next;
-        sender = new InputSender(next, () => Region);
         var copies = new FileTransfers(next);
+        sender = new InputSender(next, () => Region, copies);
         transfers = copies;
         copies.StateChanged += state => Dispatcher.UIThread.Post(() => { if (transfers == copies) TransferChanged?.Invoke(state); });
         copies.Completed += result => Dispatcher.UIThread.Post(() => { if (transfers == copies) TransferCompleted?.Invoke(result); });
@@ -546,9 +546,9 @@ internal sealed class RemoteView : Control
 
     public void CancelTransfers() => transfers?.Cancel();
 
-    private void OnDragEnter(object? source, DragEventArgs e)
+    private async void OnDragEnter(object? source, DragEventArgs e)
     {
-        dragGeneration++;
+        int generation = ++dragGeneration;
         e.DragEffects = DragDropEffects.None;
         if (drop is null || e.DataTransfer.TryGetFiles() is not { Length: > 0 } items) return;
         if (session?.CanReceiveFiles != true)
@@ -556,10 +556,18 @@ internal sealed class RemoteView : Control
             DropRefused?.Invoke();
             return;
         }
+        var target = drop;
         // Only files on this computer can be read; items from a remote or virtual location have no path.
         var paths = items.Select(item => item.TryGetLocalPath()).OfType<string>().ToArray();
-        if (paths.Length == 0 || !drop.Enter(paths)) return;
-        DragAt(e);
+        if (paths.Length == 0) return;
+        // A slow or sleeping drive must not stall the UI thread.
+        UploadSource[] selected;
+        try { selected = await Task.Run(() => UploadSources.Select(paths)); }
+        catch (Exception error) when (UploadSources.IsSourceError(error)) { selected = []; }
+        // A newer drag, or a detach and reattach, happened meanwhile. Avalonia has no drag deferral, so the
+        // next DragOver accepts the drop once the sources are ready.
+        if (generation != dragGeneration || target != drop) return;
+        target.Enter(selected);
     }
 
     private void OnDragOver(object? source, DragEventArgs e)

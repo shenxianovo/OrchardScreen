@@ -6,10 +6,9 @@
         Title="OrchardScreen" Width="1000" Height="680" MinWidth="560" MinHeight="440"
         WindowStartupLocation="CenterScreen">
   <Window.Resources>
-    <!-- Gallery: a picture of the Mac's screen from its last session, its name and whether it's on the network now. -->
     <DataTemplate x:Key="GalleryCard" x:DataType="hosts:MacCard">
       <Grid Margin="0,0,12,12">
-        <Button Classes="card" Click="OnCardClick" ToolTip.Tip="{Binding Address}" AutomationProperties.Name="{Binding Title}">
+        <Button Classes="card" Click="OnCardClick" Loaded="OnCardLoaded" ToolTip.Tip="{Binding Address}" AutomationProperties.Name="{Binding Title}">
           <Button.ContextFlyout>
             <MenuFlyout>
               <MenuItem Header="Connect" Click="OnMenuConnect" />
@@ -20,11 +19,7 @@
           <StackPanel Spacing="8">
             <Panel Height="128" ClipToBounds="True">
               <Border CornerRadius="5" Background="{DynamicResource SystemControlBackgroundBaseLowBrush}" />
-              <StackPanel VerticalAlignment="Center" Spacing="6" IsVisible="{Binding HasNoPicture}">
-                <Path Classes="icon" Width="36" Height="36" Data="{StaticResource MonitorIcon}" Opacity="0.5" />
-                <TextBlock Text="{Binding Host, Converter={x:Static local:LauncherWindow.NoPictureText}}" HorizontalAlignment="Center"
-                           Classes="description" />
-              </StackPanel>
+              <Path Classes="icon" Width="36" Height="36" Data="{StaticResource MonitorIcon}" Opacity="0.5" IsVisible="{Binding HasNoPicture}" />
               <Border CornerRadius="5" ClipToBounds="True" IsVisible="{Binding HasPicture}">
                 <Image Source="{Binding PicturePath, Converter={x:Static local:LauncherWindow.Picture}}" Stretch="UniformToFill" />
               </Border>
@@ -32,24 +27,23 @@
             <StackPanel Margin="2,0,36,0">
               <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
               <StackPanel Orientation="Horizontal" Spacing="6">
-                <Ellipse Width="7" Height="7" Fill="#6CCB5F" IsVisible="{Binding Available}" />
-                <Ellipse Width="7" Height="7" Fill="{DynamicResource SystemControlForegroundBaseMediumBrush}" IsVisible="{Binding Unavailable}" />
+                <Ellipse Width="7" Height="7" Fill="#6CCB5F" IsVisible="{Binding Available}" ToolTip.Tip="On the network now" />
                 <TextBlock Text="{Binding Status}" Classes="description" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
               </StackPanel>
             </StackPanel>
           </StackPanel>
         </Button>
         <Button Classes="more" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,6,8" Click="OnCardMore"
+                IsVisible="{Binding HasLogin}"
                 ToolTip.Tip="More options" AutomationProperties.Name="More options">
           <Path Classes="icon" Data="{StaticResource MoreIcon}" StrokeThickness="3" />
         </Button>
       </Grid>
     </DataTemplate>
 
-    <!-- List: the same Macs as rows with their address and when they were last used. -->
     <DataTemplate x:Key="ListRow" x:DataType="hosts:MacCard">
       <Grid>
-        <Button Classes="row" Click="OnCardClick" ToolTip.Tip="{Binding Address}" AutomationProperties.Name="{Binding Title}">
+        <Button Classes="row" Click="OnCardClick" Loaded="OnCardLoaded" ToolTip.Tip="{Binding Address}" AutomationProperties.Name="{Binding Title}">
           <Button.ContextFlyout>
             <MenuFlyout>
               <MenuItem Header="Connect" Click="OnMenuConnect" />
@@ -65,19 +59,16 @@
                 <Image Source="{Binding PicturePath, Converter={x:Static local:LauncherWindow.Picture}}" Stretch="UniformToFill" />
               </Border>
             </Panel>
-            <StackPanel Grid.Column="1" VerticalAlignment="Center">
-              <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-              <StackPanel Orientation="Horizontal" Spacing="6">
-                <Ellipse Width="7" Height="7" Fill="#6CCB5F" IsVisible="{Binding Available}" />
-                <Ellipse Width="7" Height="7" Fill="{DynamicResource SystemControlForegroundBaseMediumBrush}" IsVisible="{Binding Unavailable}" />
-                <TextBlock Text="{Binding Kind, Converter={x:Static local:LauncherWindow.KindText}}" Classes="description" />
-              </StackPanel>
-            </StackPanel>
+            <Grid Grid.Column="1" ColumnDefinitions="Auto,*" ColumnSpacing="6" VerticalAlignment="Center">
+              <Ellipse Width="7" Height="7" Fill="#6CCB5F" IsVisible="{Binding Available}" ToolTip.Tip="On the network now" />
+              <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+            </Grid>
             <TextBlock Grid.Column="2" Text="{Binding Address}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
             <TextBlock Grid.Column="3" Text="{Binding LastUsed}" VerticalAlignment="Center" Classes="description" TextWrapping="NoWrap" />
           </Grid>
         </Button>
         <Button Classes="more" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0" Click="OnCardMore"
+                IsVisible="{Binding HasLogin}"
                 ToolTip.Tip="More options" AutomationProperties.Name="More options">
           <Path Classes="icon" Data="{StaticResource MoreIcon}" StrokeThickness="3" />
         </Button>
@@ -87,7 +78,7 @@
     <DataTemplate x:Key="GalleryGroup" x:DataType="hosts:MacGroup">
       <StackPanel>
         <TextBlock Text="{Binding Header}" Classes="section" IsVisible="{Binding Header, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-        <ItemsControl ItemsSource="{Binding Cards}" ItemTemplate="{StaticResource GalleryCard}" Margin="0,8,0,0">
+        <ItemsControl ItemsSource="{Binding Cards}" ItemTemplate="{StaticResource GalleryCard}" Margin="0,8,-12,0">
           <ItemsControl.ItemsPanel>
             <ItemsPanelTemplate>
               <WrapPanel ItemWidth="232" />
@@ -102,7 +93,7 @@
         <TextBlock Text="{Binding Header}" Classes="section" IsVisible="{Binding Header, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
         <Border Classes="card" Padding="4" Margin="0,8,0,0">
           <StackPanel>
-            <Grid ColumnDefinitions="80,2*,2*,*" ColumnSpacing="16" Margin="12,6,56,6">
+            <Grid ColumnDefinitions="80,2*,2*,*" ColumnSpacing="16" Margin="9,6,49,6">
               <TextBlock Grid.Column="1" Text="Name" Classes="description" />
               <TextBlock Grid.Column="2" Text="Address" Classes="description" />
               <TextBlock Grid.Column="3" Text="Last connected" Classes="description" />
@@ -171,6 +162,9 @@
       <Setter Property="VerticalContentAlignment" Value="Top" />
       <Setter Property="CornerRadius" Value="8" />
       <Setter Property="Padding" Value="8,8,8,10" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Background" Value="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource SystemControlForegroundBaseLowBrush}" />
     </Style>
     <Style Selector="Button.row">
       <Setter Property="HorizontalAlignment" Value="Stretch" />
@@ -187,6 +181,16 @@
       <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
+    <!-- A narrow window keeps only the side menu's icons. -->
+    <Style Selector="DockPanel.compact TextBlock.navlabel">
+      <Setter Property="IsVisible" Value="False" />
+    </Style>
+    <Style Selector="Button.nav">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.nav.selected">
+      <Setter Property="Background" Value="{DynamicResource SystemControlHighlightListAccentLowBrush}" />
+    </Style>
     <Style Selector="ListBox.side ListBoxItem">
       <Setter Property="CornerRadius" Value="4" />
       <Setter Property="Padding" Value="12,8" />
@@ -194,52 +198,50 @@
     </Style>
   </Window.Styles>
 
-  <Grid ColumnDefinitions="220,*">
-    <!-- The side menu, as in the Windows App. -->
-    <DockPanel Margin="8,12,8,12">
-      <Button x:Name="SettingsButton" DockPanel.Dock="Bottom" HorizontalAlignment="Stretch" Background="Transparent"
-              Padding="12,8" Click="OnShowSettings">
+  <Grid x:Name="Root" ColumnDefinitions="220,*">
+    <DockPanel x:Name="SidePane" Margin="8,12,8,12">
+      <Button x:Name="SettingsButton" DockPanel.Dock="Bottom" HorizontalAlignment="Stretch" Classes="nav"
+              Padding="12,8" Click="OnShowSettings" AutomationProperties.Name="Settings">
         <StackPanel Orientation="Horizontal" Spacing="12">
           <Path Classes="icon" Data="{StaticResource GearIcon}" />
-          <TextBlock Text="Settings" />
+          <TextBlock Classes="navlabel" Text="Settings" />
         </StackPanel>
       </Button>
       <ListBox x:Name="SideMenu" Classes="side" Background="Transparent" SelectionChanged="OnNavigate">
-        <ListBoxItem Tag="All">
+        <ListBoxItem Tag="All" AutomationProperties.Name="All Macs">
           <StackPanel Orientation="Horizontal" Spacing="12">
             <Path Classes="icon" Data="{StaticResource MonitorIcon}" />
-            <TextBlock Text="All Macs" />
+            <TextBlock Classes="navlabel" Text="All Macs" />
           </StackPanel>
         </ListBoxItem>
-        <ListBoxItem Tag="Recent">
+        <ListBoxItem Tag="Recent" AutomationProperties.Name="Recent">
           <StackPanel Orientation="Horizontal" Spacing="12">
             <Path Classes="icon" Data="{StaticResource ClockIcon}" />
-            <TextBlock Text="Recent" />
+            <TextBlock Classes="navlabel" Text="Recent" />
           </StackPanel>
         </ListBoxItem>
-        <ListBoxItem Tag="Nearby">
+        <ListBoxItem Tag="Nearby" AutomationProperties.Name="Nearby">
           <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
             <Path Classes="icon" Data="{StaticResource NearbyIcon}" />
-            <TextBlock Grid.Column="1" Text="Nearby" />
+            <TextBlock Grid.Column="1" Classes="navlabel" Text="Nearby" />
             <TextBlock x:Name="NearbyCount" Grid.Column="2" Classes="description" VerticalAlignment="Center" />
           </Grid>
         </ListBoxItem>
-        <ListBoxItem Tag="Tailscale">
+        <ListBoxItem Tag="Tailscale" AutomationProperties.Name="On Tailscale">
           <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
             <Path Classes="icon" Data="{StaticResource TailnetIcon}" StrokeThickness="3" />
-            <TextBlock Grid.Column="1" Text="On Tailscale" />
+            <TextBlock Grid.Column="1" Classes="navlabel" Text="On Tailscale" />
             <TextBlock x:Name="TailscaleCount" Grid.Column="2" Classes="description" VerticalAlignment="Center" />
           </Grid>
         </ListBoxItem>
       </ListBox>
     </DockPanel>
 
-    <Grid Grid.Column="1" RowDefinitions="*,Auto">
-      <!-- Macs: one click on a saved Mac reconnects; Add a Mac and Edit open the sign-in dialog. -->
+    <Grid x:Name="MainPane" Grid.Column="1" RowDefinitions="*,Auto">
       <Grid x:Name="HomePage" RowDefinitions="Auto,*">
         <Grid Margin="24,16,24,8" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="12">
           <TextBlock x:Name="PageTitle" Text="All Macs" Classes="title" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-          <TextBox x:Name="SearchBox" Grid.Column="1" Width="200" VerticalAlignment="Center" PlaceholderText="Search Macs"
+          <TextBox x:Name="SearchBox" Grid.Column="1" Classes="clearButton" Width="200" VerticalAlignment="Center" PlaceholderText="Search Macs"
                    TextChanged="OnSearch" AutomationProperties.Name="Search Macs" />
           <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
             <ToggleButton x:Name="GalleryButton" CornerRadius="4,0,0,4" Padding="10,8" Click="OnLayout"
@@ -251,28 +253,29 @@
               <Path Classes="icon" Data="{StaticResource ListIcon}" Width="14" Height="14" />
             </ToggleButton>
           </StackPanel>
-          <Button x:Name="AddButton" Grid.Column="3" Classes="accent" VerticalAlignment="Center" Click="OnAddMac">
+          <Button x:Name="AddButton" Grid.Column="3" Classes="accent" VerticalAlignment="Center" Click="OnAddMac"
+                  AutomationProperties.Name="Add a Mac">
             <StackPanel Orientation="Horizontal" Spacing="8">
               <Path Classes="icon" Data="{StaticResource PlusIcon}" Width="12" Height="12" />
-              <TextBlock Text="Add a Mac" />
+              <TextBlock x:Name="AddText" Text="Add a Mac" />
             </StackPanel>
           </Button>
         </Grid>
-        <ScrollViewer Grid.Row="1">
-          <StackPanel Margin="24,0,12,24">
+        <ScrollViewer x:Name="CardScroller" Grid.Row="1">
+          <StackPanel Margin="24,0,24,24">
             <TextBlock x:Name="EmptyText" Classes="description" Margin="2,24,0,0" IsVisible="False" />
             <ItemsControl x:Name="GroupList" />
           </StackPanel>
         </ScrollViewer>
       </Grid>
 
-      <!-- Settings apply to new connections; viewer options live in each viewer's toolbar and menu. -->
+      <!-- Viewer options live in each viewer's toolbar and menu. -->
       <ScrollViewer x:Name="SettingsPage" IsVisible="False">
         <StackPanel Margin="24,16,24,24" MaxWidth="720" HorizontalAlignment="Left" Spacing="4">
           <TextBlock Text="Settings" Classes="title" />
-          <TextBlock Text="Changes apply the next time you connect." Classes="description" Margin="2,4,0,0" />
 
-          <TextBlock Text="Display" Classes="section" Margin="2,20,0,6" />
+          <TextBlock Text="Display" Classes="section" Margin="2,20,0,0" />
+          <TextBlock Text="Applies to new connections." Classes="description" Margin="2,0,0,6" />
           <Border Classes="card">
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
               <StackPanel VerticalAlignment="Center">
@@ -332,7 +335,6 @@
         </StackPanel>
       </ScrollViewer>
 
-      <!-- Progress of a one-click connection, and errors. -->
       <StackPanel Grid.Row="1" Margin="24,0,24,16" Spacing="8">
         <Border x:Name="Connecting" Classes="card" Padding="16,10,10,10" IsVisible="False" MaxWidth="560" HorizontalAlignment="Left">
           <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
@@ -350,12 +352,15 @@
       </StackPanel>
     </Grid>
 
-    <!-- Add a Mac, Edit, and signing in to a Mac without a saved password. It stays open while it connects. -->
-    <Border x:Name="LoginOverlay" Grid.ColumnSpan="2" IsVisible="False" Background="#99000000">
-      <Border Width="500" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="8" BorderThickness="1"
+    <!-- The sign-in dialog. It stays open while it connects. -->
+    <Border x:Name="LoginOverlay" Grid.ColumnSpan="2" IsVisible="False" Background="#99000000"
+            KeyboardNavigation.TabNavigation="Cycle">
+      <Border MaxWidth="500" Margin="16" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="8" BorderThickness="1"
               BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
               Background="{DynamicResource SystemControlBackgroundAltHighBrush}" ClipToBounds="True">
-        <StackPanel>
+        <!-- In a short window the form scrolls and the buttons stay in view. -->
+        <Grid RowDefinitions="*,Auto">
+          <ScrollViewer>
           <StackPanel Margin="24,24,24,20" Spacing="12">
             <TextBlock x:Name="DialogTitle" FontSize="20" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
             <TextBlock x:Name="DialogHint" Classes="description"
@@ -383,13 +388,14 @@
               <SelectableTextBlock x:Name="DialogErrorText" TextWrapping="Wrap" />
             </Border>
           </StackPanel>
-          <Border Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}" Padding="24,16">
+          </ScrollViewer>
+          <Border Grid.Row="1" Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}" Padding="24,16">
             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
               <Button x:Name="DialogCancelButton" Content="Cancel" MinWidth="96" HorizontalContentAlignment="Center" Click="OnDialogCancel" />
               <Button x:Name="ConnectButton" Content="Connect" MinWidth="120" Classes="accent" HorizontalContentAlignment="Center" Click="OnConnect" />
             </StackPanel>
           </Border>
-        </StackPanel>
+        </Grid>
       </Border>
     </Border>
   </Grid>

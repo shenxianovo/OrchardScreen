@@ -10,7 +10,6 @@ namespace OrchardScreen.Viewer;
 
 public enum DesktopResolution { FullHd = 0, UltraHd = 1, MatchWindow, Retina2x, MacMainDisplay }
 
-/// <summary>How the launcher shows the Macs: picture cards, or rows.</summary>
 public enum LauncherLayout { Gallery, List }
 
 /// <summary>Viewer preferences shared by every Mac, and the local usage that decides when to ask for a GitHub star.</summary>

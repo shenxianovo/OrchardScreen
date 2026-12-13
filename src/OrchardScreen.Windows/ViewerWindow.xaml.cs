@@ -46,7 +46,7 @@ public sealed partial class ViewerWindow : Window
     private bool closed, startPointerOnMenuClose;
     private Action? detachDisplayEvents;
     private bool signInNeeded, keyboardReleased, active, placingWindow, barPinned;
-    // The launcher's card picture: soon after the screen shows, then every half minute.
+    private ScreenPictures.Writer? pictureWriter;
     private static readonly TimeSpan FirstPicture = TimeSpan.FromSeconds(5), NextPicture = TimeSpan.FromSeconds(30);
 
     private const string PointerNotice = "The pointer moves across all Mac displays. Press Ctrl+Alt+Shift+P to release it.";
@@ -90,9 +90,10 @@ public sealed partial class ViewerWindow : Window
         revealTimer = Timer(400, () => FullScreenBar.Visibility = Visibility.Visible);
         hideTimer = Timer(250, () =>
         {
+            // The exit hint goes even from a pinned bar.
+            BarHint.Visibility = Visibility.Collapsed;
             if (SessionMenu.IsOpen || barPinned) return;
             FullScreenBar.Visibility = Visibility.Collapsed;
-            BarHint.Visibility = Visibility.Collapsed;
         });
         noticeTimer = Timer(2500, () => Notice.Visibility = Visibility.Collapsed);
         pictureTimer = Timer(5000, () => _ = SavePictureAsync());
@@ -181,6 +182,7 @@ public sealed partial class ViewerWindow : Window
         var scope = connection.Scope!;
         scope.Detach = () =>
         {
+            StopPictures();
             DetachDisplay();
             clipboard.Detach();
             return Remote.Detach();
@@ -196,8 +198,9 @@ public sealed partial class ViewerWindow : Window
         (MatchItem.IsEnabled, MatchItem.Text) = (true, MatchWindowText.Label);
         if (!settings.AllowDisplayResize) MatchItem.IsChecked = false;
         SyncToolbar();
+        pictureWriter = ScreenPictures.Start(host);
         pictureTimer.Interval = FirstPicture;
-        pictureTimer.Start();
+        if (pictureWriter is not null) pictureTimer.Start();
         AttachDisplay(session, desktop, fitFirstLayout: !settings.AllowDisplayResize);
         scope.Audio = new SessionAudio(session, error => Dispatch(() => ShowNotice(error, seconds: 5)), scope.Metrics,
             (rate, channels, recordQueueDepth) => new WasapiPlayback(rate, channels, recordQueueDepth));
@@ -352,7 +355,7 @@ public sealed partial class ViewerWindow : Window
             hideTimer.Stop();
             noticeTimer.Stop();
             transferTimer.Stop();
-            pictureTimer.Stop();
+            StopPictures();
             try { await clipboard.SettleAsync(); }
             finally { await connection.DisposeAsync(); }
         }
@@ -362,7 +365,6 @@ public sealed partial class ViewerWindow : Window
     private void ShowEnded(string detail, bool signIn)
     {
         _ = connection.EndSession();
-        pictureTimer.Stop();
         // Full screen would hide the way back to Windows behind the overlay.
         if (IsFullScreen) ToggleFullScreen();
         signInNeeded = signIn || CredentialStore.Read(host) == null;
@@ -517,10 +519,10 @@ public sealed partial class ViewerWindow : Window
         // Taking control back dismisses the "Keyboard released" notice.
         if (keyboardReleased && !value) Notice.Visibility = Visibility.Collapsed;
         keyboardReleased = value;
-        ViewerTitleBar.Subtitle = Remote.DesktopPointerActive ? "Pointer across displays · Ctrl+Alt+Shift+P to release" : value ? "Keyboard released · Click the screen to resume" : host.Login;
-        ReleaseItem.Text = value ? "Resume control" : "Release keyboard";
-        KeyboardButton.IsChecked = value;
-        ToolTipService.SetToolTip(KeyboardButton, value ? "Resume control (Ctrl+Alt+Shift+G)" : "Release keyboard (Ctrl+Alt+Shift+G)");
+        ViewerTitleBar.Subtitle = Remote.DesktopPointerActive ? "Pointer across displays (Ctrl+Alt+Shift+P)" : value ? "Keyboard released" : host.Login;
+        ReleaseItem.Text = value ? "Resume keyboard" : "Release keyboard";
+        KeyboardButton.Style = (Style)Application.Current.Resources[value ? "AccentButtonStyle" : "SubtleButtonStyle"];
+        ToolTipService.SetToolTip(KeyboardButton, value ? "Resume keyboard (Ctrl+Alt+Shift+G)" : "Release keyboard (Ctrl+Alt+Shift+G)");
     }
 
     /// <summary>Typing goes to the Mac after opening, reconnecting and closing the menu.</summary>
@@ -671,8 +673,7 @@ public sealed partial class ViewerWindow : Window
         FitButton.IsChecked = FitItem.IsChecked;
         ActualButton.IsChecked = ActualItem.IsChecked;
         (MatchButton.IsChecked, MatchButton.IsEnabled, MatchButton.Visibility) = (MatchItem.IsChecked, MatchItem.IsEnabled, MatchItem.Visibility);
-        ToolTipService.SetToolTip(MatchButton, MatchItem.IsEnabled
-            ? "Match window: the Mac's display follows this window's size" : MatchWindowText.RefusedLabel);
+        ToolTipService.SetToolTip(MatchButton, MatchItem.IsEnabled ? "Resize the Mac's display to match this window" : "Needs High-Performance mode");
         ClipboardButton.IsChecked = BarClipboardButton.IsChecked = ClipboardItem.IsChecked;
         ClipboardButton.IsEnabled = BarClipboardButton.IsEnabled = ClipboardItem.IsEnabled;
     }
@@ -704,27 +705,32 @@ public sealed partial class ViewerWindow : Window
     private void OnPinBar(object sender, RoutedEventArgs e)
     {
         barPinned = PinButton.IsChecked == true;
-        ToolTipService.SetToolTip(PinButton, barPinned ? "Unpin the bar" : "Pin the bar");
-        if (barPinned) hideTimer.Stop();
+        ToolTipService.SetToolTip(PinButton, barPinned ? "Unpin bar" : "Pin bar");
+        FocusRemote();
     }
 
-    /// <summary>Saves the picture on screen for the Mac's launcher card, when the setting allows it.</summary>
+    private void StopPictures()
+    {
+        pictureTimer.Stop();
+        pictureWriter?.Dispose();
+        pictureWriter = null;
+    }
+
     private async Task SavePictureAsync()
     {
-        if (closed || !SettingsStore.Load().SaveScreenPictures) return;
+        if (pictureWriter is not { } writer) return;
         try
         {
-            if (await Remote.CapturePictureAsync().WaitAsync(TimeSpan.FromSeconds(2)) is { } picture)
-            {
-                byte[] png = await EncodePngAsync(picture);
-                await Task.Run(() => ScreenPictures.Save(host, png));
-            }
+            if (!writer.CanCapture()) return;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            if (await Remote.CapturePictureAsync(timeout.Token) is { } picture)
+                await Task.Run(async () => writer.Save(await EncodePngAsync(picture)));
         }
-        catch (Exception error) when (error is TimeoutException or IOException or UnauthorizedAccessException
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
             or System.Runtime.InteropServices.COMException) { }
         finally
         {
-            if (!closed && connection.Current is not null)
+            if (writer == pictureWriter && writer.IsActive)
             {
                 pictureTimer.Interval = NextPicture;
                 pictureTimer.Start();

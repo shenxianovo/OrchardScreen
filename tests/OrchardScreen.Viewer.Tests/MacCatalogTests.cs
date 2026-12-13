@@ -17,15 +17,69 @@ public class MacCatalogTests
     private static string? NoPicture(SavedHost host) => null;
 
     [Fact]
-    public void AllMacsShowsSavedLoginsFirstAndEveryDiscoveredMac()
+    public void AllMacsShowsEachMacOnceWithSavedLoginsFirst()
     {
         var groups = MacCatalog.Groups(LauncherPage.All, [Mini, Studio], [MiniNearby, Air], [Travel], "", Now, NoPicture);
 
         Assert.Equal(["Recent", "Nearby", "On Tailscale"], groups.Select(g => g.Header));
         Assert.Equal(["Mac mini", "Studio Mac"], groups[0].Cards.Select(c => c.Title));
-        Assert.Equal(["Mac mini", "MacBook Air"], groups[1].Cards.Select(c => c.Title));
-        Assert.Equal(Mini, groups[1].Cards[0].Host);
+        Assert.True(groups[0].Cards[0].Available);
+        // The saved Mac mini is its Recent card, so Nearby lists only the Mac without a login.
+        Assert.Equal(["MacBook Air"], groups[1].Cards.Select(c => c.Title));
         Assert.Equal(["mac-travel"], groups[2].Cards.Select(c => c.Title));
+    }
+
+    [Fact]
+    public void AllMacsListsAFoundSavedMacOnlyUnderRecent()
+    {
+        var groups = MacCatalog.Groups(LauncherPage.All, [Mini], [MiniNearby], [], "", Now, NoPicture);
+
+        Assert.Equal("Recent", Assert.Single(groups).Header);
+        Assert.Equal(MiniNearby, Assert.Single(MacCatalog.Groups(LauncherPage.Nearby, [Mini], [MiniNearby], [], "", Now, NoPicture)).Cards[0].Mac);
+    }
+
+    [Fact]
+    public void EverySavedAccountOfAFoundMacIsAvailable()
+    {
+        var other = Mini with { User = "guest", LastConnected = Now.AddDays(-1) };
+
+        var recent = MacCatalog.Groups(LauncherPage.Recent, [Mini, other], [MiniNearby], [], "", Now, NoPicture)[0].Cards;
+
+        Assert.All(recent, card => Assert.True(card.Available));
+    }
+
+    [Fact]
+    public void ACardOfTheMacsOtherNetworkPrefillsTheUser()
+    {
+        // Saved by its LAN address; found again on Tailscale under the same name.
+        var byAddress = new SavedHost("192.168.8.20", 5900, "falco", Now.AddHours(-1), "Mac mini");
+        var onTailnet = new NearbyMac("Mac mini", "mac-mini.tail1234.ts.net", 5900, [IPAddress.Parse("100.100.1.3")], NearbySource.Tailscale);
+
+        var card = MacCatalog.Groups(LauncherPage.Tailscale, [byAddress], [], [onTailnet], "", Now, NoPicture)[0].Cards[0];
+
+        Assert.Null(card.Host);
+        Assert.Equal("falco", card.PrefillUser);
+    }
+
+    [Fact]
+    public void RoundsWithTheSameMacsAndAddressesAreTheSame()
+    {
+        var again = MiniNearby with { Addresses = [IPAddress.Parse("192.168.8.20")], Txt = ["model=Macmini9,1"] };
+        var moved = MiniNearby with { Addresses = [IPAddress.Parse("192.168.8.21")] };
+
+        Assert.True(MacCatalog.SameMacs([MiniNearby, Air], [again, Air]));
+        Assert.False(MacCatalog.SameMacs([MiniNearby], [moved]));
+        Assert.False(MacCatalog.SameMacs([MiniNearby], [MiniNearby, Air]));
+    }
+
+    [Fact]
+    public void PicturesAreLookedUpOnlyForTheCardsShown()
+    {
+        var asked = new List<SavedHost>();
+
+        MacCatalog.Groups(LauncherPage.All, [Mini, Studio], [], [], "studio", Now, host => { asked.Add(host); return null; });
+
+        Assert.Equal([Studio], asked);
     }
 
     [Fact]
@@ -34,9 +88,9 @@ public class MacCatalogTests
         var recent = MacCatalog.Groups(LauncherPage.Recent, [Mini, Studio], [MiniNearby], [], "", Now, NoPicture)[0].Cards;
 
         Assert.True(recent[0].Available);
-        Assert.Equal("Available · falco", recent[0].Status);
         Assert.False(recent[1].Available);
-        Assert.StartsWith("Last used ", recent[1].Status);
+        // Discovery adds only the dot, so the line doesn't jump when a round finishes.
+        Assert.All(recent, card => Assert.StartsWith("falco · ", card.Status));
     }
 
     [Fact]
@@ -60,6 +114,14 @@ public class MacCatalogTests
         Assert.Equal("Studio Mac", Assert.Single(Assert.Single(byName).Cards).Title);
         Assert.Equal("MacBook Air", Assert.Single(Assert.Single(byAddress).Cards).Title);
         Assert.Empty(MacCatalog.Groups(LauncherPage.All, [Mini], [], [], "nothing", Now, NoPicture));
+    }
+
+    [Fact]
+    public void ASavedMacIsFoundByTheAddressDiscoverySawItAt()
+    {
+        var groups = MacCatalog.Groups(LauncherPage.All, [Mini], [MiniNearby], [], "192.168.8.20", Now, NoPicture);
+
+        Assert.Equal("Mac mini", Assert.Single(Assert.Single(groups).Cards).Title);
     }
 
     [Fact]

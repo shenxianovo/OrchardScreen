@@ -14,6 +14,7 @@ public sealed class ScreenPicturesTests : IDisposable
     public void Dispose()
     {
         ScreenPictures.Folder = original;
+        ScreenPictures.SetEnabled(true);
         if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
     }
 
@@ -21,11 +22,12 @@ public sealed class ScreenPicturesTests : IDisposable
     public void SavedPictureIsFoundUnderAHashedNameAndDeleted()
     {
         Assert.Null(ScreenPictures.Find(Mini));
-        ScreenPictures.Save(Mini, [1, 2, 3]);
+        using var writer = new ScreenPictures.Writer(Mini);
+        writer.Save([1, 2, 3]);
 
         string path = Assert.IsType<string>(ScreenPictures.Find(Mini));
         Assert.DoesNotContain("falco", path);
-        Assert.Equal(path, ScreenPictures.Find(Mini with { User = "FALCO" }));
+        Assert.Null(ScreenPictures.Find(Mini with { User = "FALCO" }));
         Assert.Equal([1, 2, 3], File.ReadAllBytes(path));
 
         ScreenPictures.Delete(Mini);
@@ -33,14 +35,116 @@ public sealed class ScreenPicturesTests : IDisposable
     }
 
     [Fact]
-    public void DeleteAllRemovesEveryPicture()
+    public void TurningOffDeletesEveryPicture()
     {
-        ScreenPictures.Save(Mini, [1]);
-        ScreenPictures.Save(Mini with { Host = "studio.local" }, [2]);
+        using var first = new ScreenPictures.Writer(Mini);
+        using var second = new ScreenPictures.Writer(Mini with { Host = "studio.local" });
+        first.Save([1]);
+        second.Save([2]);
+        File.WriteAllBytes(ScreenPictures.PathFor(Mini) + ".tmp", [3]);
 
-        ScreenPictures.DeleteAll();
+        ScreenPictures.SetEnabled(false);
 
         Assert.False(Directory.Exists(folder));
+    }
+
+    [Fact]
+    public void UnixPicturesArePrivate()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var writer = new ScreenPictures.Writer(Mini);
+        writer.Save([1]);
+        const UnixFileMode file = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        Assert.Equal(file | UnixFileMode.UserExecute, File.GetUnixFileMode(folder));
+        Assert.Equal(file, File.GetUnixFileMode(ScreenPictures.PathFor(Mini)));
+    }
+
+    [Fact]
+    public void FailedMoveRemovesTemporaryPicture()
+    {
+        string path = ScreenPictures.PathFor(Mini);
+        Directory.CreateDirectory(path);
+        using var writer = new ScreenPictures.Writer(Mini);
+        Assert.ThrowsAny<IOException>(() => writer.Save([1]));
+        Assert.False(File.Exists(path + ".tmp"));
+    }
+
+    [Fact]
+    public void ForgetDeletesLeftoverTemporaryPicture()
+    {
+        Directory.CreateDirectory(folder);
+        string temporary = ScreenPictures.PathFor(Mini) + ".tmp";
+        File.WriteAllBytes(temporary, [1]);
+        ScreenPictures.Delete(Mini);
+        Assert.False(File.Exists(temporary));
+    }
+
+    [Theory]
+    [InlineData("forget")]
+    [InlineData("end")]
+    [InlineData("reconnect")]
+    public async Task LateCaptureCannotWriteAfterInvalidation(string action)
+    {
+        using var writer = new ScreenPictures.Writer(Mini);
+        var encoded = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task SaveAsync() => writer.Save(await encoded.Task);
+        var saving = SaveAsync();
+        switch (action)
+        {
+            case "forget": ScreenPictures.Delete(Mini); break;
+            default: writer.Dispose(); break;
+        }
+        using var next = action == "reconnect" ? new ScreenPictures.Writer(Mini) : null;
+        encoded.SetResult([1]);
+        await saving;
+        Assert.Null(ScreenPictures.Find(Mini));
+        Assert.False(writer.CanCapture());
+
+        using var replacement = next ?? new ScreenPictures.Writer(Mini);
+        replacement.Save([2]);
+        writer.Save([3]);
+        Assert.Equal([2], File.ReadAllBytes(ScreenPictures.PathFor(Mini)));
+    }
+
+    [Fact]
+    public void TurningOffPausesSessionsAndTurningOnResumesThem()
+    {
+        using var writer = new ScreenPictures.Writer(Mini);
+        Assert.True(writer.CanCapture());
+        ScreenPictures.SetEnabled(false);
+        Assert.False(writer.CanCapture());
+        writer.Save([1]);
+        Assert.False(Directory.Exists(folder));
+
+        ScreenPictures.SetEnabled(true);
+        Assert.True(writer.IsActive);
+        writer.Save([2]);
+        Assert.Equal([2], File.ReadAllBytes(ScreenPictures.PathFor(Mini)));
+    }
+
+    [Fact]
+    public void AForgottenLoginGetsNoWriter()
+    {
+        Assert.Null(ScreenPictures.Start(Mini, [Mini with { User = "other" }]));
+        using var writer = ScreenPictures.Start(Mini, [Mini with { Name = "renamed" }]);
+        Assert.NotNull(writer);
+    }
+
+    [Fact]
+    public void ForgetInvalidatesAllWritersForJustThatLogin()
+    {
+        var other = Mini with { User = "FALCO" };
+        using var first = new ScreenPictures.Writer(Mini);
+        using var second = new ScreenPictures.Writer(Mini with { Name = "renamed" });
+        using var third = new ScreenPictures.Writer(other);
+        first.Save([1]);
+        third.Save([2]);
+        ScreenPictures.Delete(Mini);
+        Assert.False(first.CanCapture());
+        Assert.False(second.CanCapture());
+        Assert.Null(ScreenPictures.Find(Mini));
+        Assert.Equal([2], File.ReadAllBytes(ScreenPictures.PathFor(other)));
+        Assert.True(third.CanCapture());
     }
 
     [Fact]

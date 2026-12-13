@@ -23,7 +23,7 @@
         <Setter Property="TextWrapping" Value="Wrap" />
         <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
       </Style>
-      <!-- Shared by every card; Edit and Forget show only for a saved login. -->
+      <!-- OnCardMenuOpening hides Edit and Forget (items 1 and 2) for a Mac without a saved login. -->
       <MenuFlyout x:Key="CardMenu" Opening="OnCardMenuOpening">
         <MenuFlyoutItem Text="Connect" Click="OnMenuConnect">
           <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8AF;" /></MenuFlyoutItem.Icon>
@@ -36,36 +36,24 @@
         </MenuFlyoutItem>
       </MenuFlyout>
 
-      <!-- Gallery: a picture of the Mac's screen from its last session, its name and whether it's on the network now. -->
       <DataTemplate x:Key="GalleryCard" x:DataType="hosts:MacCard">
-        <Grid Tag="{x:Bind Id}" ContextFlyout="{StaticResource CardMenu}" PointerEntered="OnCardPointerEntered" PointerExited="OnCardPointerExited">
+        <Grid Tag="{x:Bind Id}" ContextFlyout="{StaticResource CardMenu}">
           <Button Tag="{x:Bind Id}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalAlignment="Stretch"
-                  VerticalContentAlignment="Top" CornerRadius="8" Padding="8,8,8,10" Click="OnCardClick"
+                  VerticalContentAlignment="Top" CornerRadius="8" Padding="8,8,8,10" Click="OnCardClick" Loaded="OnCardLoaded"
                   AutomationProperties.Name="{x:Bind Title}" ToolTipService.ToolTip="{x:Bind Address}">
             <StackPanel Spacing="8">
               <Grid Height="128" CornerRadius="5" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
-                <StackPanel VerticalAlignment="Center" Spacing="6" Visibility="{x:Bind HasNoPicture}">
-                  <FontIcon Glyph="&#xE7F4;" FontSize="36" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
-                  <TextBlock Text="{x:Bind local:LauncherWindow.NoPictureText(Host)}" HorizontalAlignment="Center"
-                             Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
-                </StackPanel>
+                <FontIcon Glyph="&#xE7F4;" FontSize="36" Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                          Visibility="{x:Bind HasNoPicture}" />
                 <Image Source="{x:Bind local:LauncherWindow.Picture(PicturePath)}" Stretch="UniformToFill"
                        Visibility="{x:Bind HasPicture}" />
-                <Border x:Name="ConnectHint" Visibility="Collapsed" Background="{ThemeResource SmokeFillColorDefaultBrush}">
-                  <Border HorizontalAlignment="Center" VerticalAlignment="Center" Padding="16,6" CornerRadius="4"
-                          Background="{ThemeResource AccentFillColorDefaultBrush}">
-                    <TextBlock Text="Connect" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
-                  </Border>
-                </Border>
               </Grid>
               <StackPanel Margin="2,0,36,0">
                 <TextBlock Text="{x:Bind Title}" Style="{StaticResource BodyStrongTextBlockStyle}"
                            TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
                 <StackPanel Orientation="Horizontal" Spacing="6">
                   <Ellipse Width="7" Height="7" VerticalAlignment="Center" Fill="{ThemeResource SystemFillColorSuccessBrush}"
-                           Visibility="{x:Bind Available}" />
-                  <Ellipse Width="7" Height="7" VerticalAlignment="Center" Fill="{ThemeResource TextFillColorTertiaryBrush}"
-                           Visibility="{x:Bind Unavailable}" />
+                           Visibility="{x:Bind Available}" ToolTipService.ToolTip="On the network now" />
                   <TextBlock Text="{x:Bind Status}" Style="{StaticResource CaptionTextBlockStyle}"
                              Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
                 </StackPanel>
@@ -73,18 +61,17 @@
             </StackPanel>
           </Button>
           <Button HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,6,8" Width="32" Height="32" Padding="0"
-                  Style="{StaticResource SubtleButtonStyle}" Click="OnCardMore" Tag="{x:Bind Id}"
+                  Style="{StaticResource SubtleButtonStyle}" Click="OnCardMore" Tag="{x:Bind Id}" Visibility="{x:Bind HasLogin}"
                   ToolTipService.ToolTip="More options" AutomationProperties.Name="More options">
             <FontIcon Glyph="&#xE712;" FontSize="14" />
           </Button>
         </Grid>
       </DataTemplate>
 
-      <!-- List: the same Macs as rows with their address and when they were last used. -->
       <DataTemplate x:Key="ListRow" x:DataType="hosts:MacCard">
         <Grid Tag="{x:Bind Id}" ContextFlyout="{StaticResource CardMenu}">
           <Button Tag="{x:Bind Id}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="4" Padding="8,6,48,6"
-                  Click="OnCardClick" AutomationProperties.Name="{x:Bind Title}" ToolTipService.ToolTip="{x:Bind Address}"
+                  Click="OnCardClick" Loaded="OnCardLoaded" AutomationProperties.Name="{x:Bind Title}" ToolTipService.ToolTip="{x:Bind Address}"
                   Style="{StaticResource SubtleButtonStyle}">
             <Grid ColumnDefinitions="80,2*,2*,*" ColumnSpacing="16">
               <Grid Height="50" CornerRadius="4" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
@@ -92,18 +79,12 @@
                           Visibility="{x:Bind HasNoPicture}" />
                 <Image Source="{x:Bind local:LauncherWindow.Picture(PicturePath)}" Stretch="UniformToFill" Visibility="{x:Bind HasPicture}" />
               </Grid>
-              <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                <TextBlock Text="{x:Bind Title}" Style="{StaticResource BodyStrongTextBlockStyle}"
+              <Grid Grid.Column="1" ColumnDefinitions="Auto,*" ColumnSpacing="6" VerticalAlignment="Center">
+                <Ellipse Width="7" Height="7" VerticalAlignment="Center" Fill="{ThemeResource SystemFillColorSuccessBrush}"
+                         Visibility="{x:Bind Available}" ToolTipService.ToolTip="On the network now" />
+                <TextBlock Grid.Column="1" Text="{x:Bind Title}" Style="{StaticResource BodyStrongTextBlockStyle}"
                            TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                  <Ellipse Width="7" Height="7" VerticalAlignment="Center" Fill="{ThemeResource SystemFillColorSuccessBrush}"
-                           Visibility="{x:Bind Available}" />
-                  <Ellipse Width="7" Height="7" VerticalAlignment="Center" Fill="{ThemeResource TextFillColorTertiaryBrush}"
-                           Visibility="{x:Bind Unavailable}" />
-                  <TextBlock Text="{x:Bind local:LauncherWindow.KindText(Kind)}" Style="{StaticResource CaptionTextBlockStyle}"
-                             Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                </StackPanel>
-              </StackPanel>
+              </Grid>
               <TextBlock Grid.Column="2" Text="{x:Bind Address}" VerticalAlignment="Center"
                          TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
               <TextBlock Grid.Column="3" Text="{x:Bind LastUsed}" VerticalAlignment="Center"
@@ -111,7 +92,7 @@
             </Grid>
           </Button>
           <Button HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0" Width="32" Height="32" Padding="0"
-                  Style="{StaticResource SubtleButtonStyle}" Click="OnCardMore" Tag="{x:Bind Id}"
+                  Style="{StaticResource SubtleButtonStyle}" Click="OnCardMore" Tag="{x:Bind Id}" Visibility="{x:Bind HasLogin}"
                   ToolTipService.ToolTip="More options" AutomationProperties.Name="More options">
             <FontIcon Glyph="&#xE712;" FontSize="14" />
           </Button>
@@ -135,7 +116,7 @@
           <TextBlock Text="{x:Bind Header}" Style="{StaticResource SectionHeader}" Visibility="{x:Bind local:LauncherWindow.Shown(Header)}" />
           <Border Style="{StaticResource Card}" Padding="4" Margin="0,8,0,0">
             <StackPanel>
-              <Grid ColumnDefinitions="80,2*,2*,*" ColumnSpacing="16" Padding="12,6,56,6">
+              <Grid ColumnDefinitions="80,2*,2*,*" ColumnSpacing="16" Padding="9,6,49,6">
                 <TextBlock Grid.Column="1" Text="Name" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 <TextBlock Grid.Column="2" Text="Address" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 <TextBlock Grid.Column="3" Text="Last connected" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -182,7 +163,6 @@
       </NavigationView.MenuItems>
 
       <Grid RowDefinitions="*,Auto">
-        <!-- Macs: one click on a saved Mac reconnects; Add a Mac and Edit open the sign-in dialog. -->
         <Grid x:Name="HomePage" RowDefinitions="Auto,*">
           <Grid Padding="32,20,32,8" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="12">
             <TextBlock x:Name="PageTitle" Text="All Macs" Style="{StaticResource TitleTextBlockStyle}" VerticalAlignment="Center"
@@ -200,14 +180,15 @@
               </ToggleButton>
             </StackPanel>
             <Button x:Name="AddButton" Grid.Column="3" Style="{StaticResource AccentButtonStyle}" VerticalAlignment="Center"
+                    AutomationProperties.Name="Add a Mac"
                     Click="OnAddMac">
               <StackPanel Orientation="Horizontal" Spacing="8">
                 <FontIcon Glyph="&#xE710;" FontSize="12" />
-                <TextBlock Text="Add a Mac" />
+                <TextBlock x:Name="AddText" Text="Add a Mac" />
               </StackPanel>
             </Button>
           </Grid>
-          <ScrollViewer Grid.Row="1">
+          <ScrollViewer x:Name="CardScroller" Grid.Row="1">
             <StackPanel Padding="32,0,32,24">
               <TextBlock x:Name="EmptyText" Style="{StaticResource Description}" Margin="2,24,0,0" Visibility="Collapsed" />
               <ItemsRepeater x:Name="GroupList" ItemTemplate="{StaticResource GalleryGroup}" />
@@ -215,13 +196,16 @@
           </ScrollViewer>
         </Grid>
 
-        <!-- Settings apply to new connections; viewer options live in each viewer's toolbar. -->
+        <!-- Viewer options live in each viewer's toolbar. -->
         <ScrollViewer x:Name="SettingsPage" Visibility="Collapsed">
+          <ScrollViewer.KeyboardAccelerators>
+            <KeyboardAccelerator Key="Escape" Invoked="OnSettingsEscape" />
+          </ScrollViewer.KeyboardAccelerators>
           <StackPanel Padding="32,20,32,24" MaxWidth="720" HorizontalAlignment="Left" Spacing="4">
             <TextBlock Text="Settings" Style="{StaticResource TitleTextBlockStyle}" />
-            <TextBlock Text="Changes apply the next time you connect." Style="{StaticResource Description}" Margin="2,4,0,0" />
 
-            <TextBlock Text="Display" Style="{StaticResource SectionHeader}" Margin="2,20,0,6" />
+            <TextBlock Text="Display" Style="{StaticResource SectionHeader}" Margin="2,20,0,0" />
+            <TextBlock Text="Applies to new connections." Style="{StaticResource Description}" Margin="2,0,0,6" />
             <Border Style="{StaticResource Card}">
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                 <StackPanel VerticalAlignment="Center">
@@ -306,7 +290,6 @@
           </StackPanel>
         </ScrollViewer>
 
-        <!-- Progress of a one-click connection, and errors. -->
         <StackPanel Grid.Row="1" Padding="32,0,32,16" Spacing="8">
           <Border x:Name="Connecting" Style="{StaticResource Card}" Padding="16,10,10,10" Visibility="Collapsed"
                   MaxWidth="560" HorizontalAlignment="Left">
@@ -321,7 +304,7 @@
             </Grid>
           </Border>
           <InfoBar x:Name="Error" Severity="Error" IsClosable="True" Visibility="Collapsed" Closed="OnErrorClosed" />
-          <!-- Shown at launch once the PC has connected on enough days; at the bottom so the cards don't move. -->
+          <!-- At the bottom, so showing it doesn't move the cards. -->
           <InfoBar x:Name="StarPrompt" IsIconVisible="False" IsClosable="True" Visibility="Collapsed"
                    Message="Finding OrchardScreen useful? A star on GitHub helps others find it." Closed="OnStarPromptClosed">
             <InfoBar.ActionButton>
@@ -332,7 +315,6 @@
       </Grid>
     </NavigationView>
 
-    <!-- Add a Mac, Edit, and signing in to a Mac without a saved password. It stays open while it connects. -->
     <ContentDialog x:Name="LoginDialog" Grid.RowSpan="2" PrimaryButtonText="Connect" CloseButtonText="Cancel"
                    DefaultButton="Primary" PrimaryButtonClick="OnDialogConnect" Closing="OnDialogClosing">
       <StackPanel Width="440" Spacing="12">
@@ -348,7 +330,7 @@
           <ProgressRing IsActive="True" Width="20" Height="20" />
           <TextBlock x:Name="DialogBusyText" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
         </Grid>
-        <InfoBar x:Name="DialogError" Severity="Error" IsClosable="False" />
+        <InfoBar x:Name="DialogError" Severity="Error" IsClosable="False" Visibility="Collapsed" />
       </StackPanel>
     </ContentDialog>
   </Grid>

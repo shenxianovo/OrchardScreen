@@ -65,7 +65,9 @@ public sealed class ScreenPicturesTests : IDisposable
         string path = ScreenPictures.PathFor(Mini);
         Directory.CreateDirectory(path);
         using var writer = new ScreenPictures.Writer(Mini);
-        Assert.ThrowsAny<IOException>(() => writer.Save([1]));
+        // Windows reports a directory in the way as access denied.
+        var error = Record.Exception(() => writer.Save([1]));
+        Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
         Assert.False(File.Exists(path + ".tmp"));
     }
 

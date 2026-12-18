@@ -69,6 +69,13 @@ An x64 and arm64 app with the same launcher and settings, except connection metr
 - Keys type the X keyboard layout's base and Shift levels; dead keys follow the US layout, and AltGr characters can't be typed yet.
 - Install `secret-tool` (`libsecret-tools` on Debian and Ubuntu) to remember passwords in the desktop keyring.
 
+On Arch Linux or Arch Linux ARM, you can install the release as a package. From a checkout of this repository, run:
+
+```sh
+cd packaging/arch
+makepkg -si
+```
+
 ## Security
 
 | Layer | Mechanism |

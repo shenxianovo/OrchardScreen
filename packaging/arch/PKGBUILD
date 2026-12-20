@@ -1,0 +1,50 @@
+# Maintainer: shenxianovo
+pkgname=orchardscreen-bin
+pkgver=0.4.1
+pkgrel=1
+pkgdesc='Client for macOS Screen Sharing'
+arch=('x86_64' 'aarch64')
+url='https://github.com/shenxianovo/OrchardScreen'
+license=('MIT' 'LGPL-2.1-or-later' 'OFL-1.1')
+depends=('dbus' 'fontconfig' 'glibc' 'icu' 'libglvnd' 'libice' 'libsm'
+         'libx11' 'libxcursor' 'libxext' 'libxfixes' 'libxi' 'libxkbcommon'
+         'libxrandr' 'openssl')
+optdepends=('libpulse: remote audio'
+            'libsecret: save passwords to your desktop keyring'
+            'xorg-xwayland: run under Wayland')
+provides=("orchardscreen=${pkgver}")
+conflicts=('orchardscreen')
+options=('!strip')
+
+_release="OrchardScreen-v${pkgver}"
+source=('orchardscreen.desktop'
+        "OrchardScreen-512-v${pkgver}.png::${url}/raw/refs/tags/v${pkgver}/docs/images/OrchardScreen-512.png")
+source_x86_64=("${url}/releases/download/v${pkgver}/${_release}-linux-x64.tar.gz")
+source_aarch64=("${url}/releases/download/v${pkgver}/${_release}-linux-arm64.tar.gz")
+sha256sums=('91aaea8bfd9fa57bdd8f2773717f251c06ab0a9f58479e4af4434850626e395d'
+            '1f06379119d57f6410ecc35beb4868f04d99c93cb66e25daea6a6df701575863')
+sha256sums_x86_64=('d1dabd7d614ba2436450edaaaec243cee962c98b34b4fc0220abba340beacf15')
+sha256sums_aarch64=('f52d1cb8f9254ea2fab4916c735c9b91e1a8885102856fe989b46f47b6bae1e6')
+
+package() {
+  local release_dir
+  case "$CARCH" in
+    x86_64) release_dir="${_release}-linux-x64" ;;
+    aarch64) release_dir="${_release}-linux-arm64" ;;
+  esac
+
+  install -d "$pkgdir/opt/orchardscreen" "$pkgdir/usr/bin"
+  install -m755 "$srcdir/$release_dir/orchardscreen" "$pkgdir/opt/orchardscreen/"
+  install -m644 "$srcdir/$release_dir/"*.so* "$pkgdir/opt/orchardscreen/"
+  ln -s ../../opt/orchardscreen/orchardscreen "$pkgdir/usr/bin/orchardscreen"
+
+  install -Dm644 "$srcdir/orchardscreen.desktop" \
+    "$pkgdir/usr/share/applications/orchardscreen.desktop"
+  install -Dm644 "$srcdir/OrchardScreen-512-v${pkgver}.png" \
+    "$pkgdir/usr/share/icons/hicolor/512x512/apps/orchardscreen.png"
+
+  local license_dir="$pkgdir/usr/share/licenses/$pkgname"
+  install -d "$license_dir"
+  install -m644 "$srcdir/$release_dir/"{LICENSE.txt,THIRD-PARTY-NOTICES.txt} "$license_dir/"
+  cp -a "$srcdir/$release_dir/licenses" "$license_dir/"
+}

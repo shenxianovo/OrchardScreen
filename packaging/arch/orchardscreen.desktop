@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=OrchardScreen
+Comment=Connect to macOS Screen Sharing
+Exec=orchardscreen
+Icon=orchardscreen
+Terminal=false
+Categories=Network;RemoteAccess;

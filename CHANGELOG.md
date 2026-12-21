@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-21
+
 ### Added
 - Per-user Windows installers with a Start menu shortcut (`win-x64-setup.exe`, `win-arm64-setup.exe`)
 

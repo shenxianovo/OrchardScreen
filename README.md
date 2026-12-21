@@ -27,20 +27,23 @@ Supports Apple's High-Performance mode — HEVC 4:4:4 video (NVIDIA NVDEC on Win
 ## Download
 
 1. On your Mac, turn on **Screen Sharing** (**System Settings → General → Sharing**).
-2. Download the archive for your operating system and processor from [Releases](https://github.com/shenxianovo/OrchardScreen/releases). Each name starts with `OrchardScreen-v<version>-`.
-3. Extract the entire archive and start the app as shown below. Pick your Mac under **Nearby** or **On Tailscale**, or enter its IP, `.local` hostname or Tailscale name. Sign in with your macOS login name and password. Windows stores saved passwords in Credential Manager.
+2. Download the file for your operating system and processor from [Releases](https://github.com/shenxianovo/OrchardScreen/releases). Each name starts with `OrchardScreen-v<version>-`.
+3. Start the app as shown below. Pick your Mac under **Nearby** or **On Tailscale**, or enter its IP, `.local` hostname or Tailscale name. Sign in with your macOS login name and password.
 
 | Download | Start | Requirements |
 |---|---|---|
-| `win-x64.zip` or `win-arm64.zip` | Open `OrchardScreen.exe` | Windows 10 2004+ or Windows 11 |
+| Windows installer — `win-x64-setup.exe` or `win-arm64-setup.exe` | Run the installer for your account (no admin rights needed), then open **OrchardScreen** from the Start menu | Windows 10 2004+ or Windows 11 |
+| Windows portable — `win-x64.zip` or `win-arm64.zip` | Extract the entire ZIP and open `OrchardScreen.exe` in the `OrchardScreen` folder | Windows 10 2004+ or Windows 11 |
 | `linux-x64.tar.gz` or `linux-arm64.tar.gz` | Extract with `tar -xzf`, then run `./orchardscreen` in the extracted folder | glibc 2.35+, Fontconfig, ICU and X11 or XWayland. For sound, install the PulseAudio client library and use PulseAudio or PipeWire with PulseAudio support |
+
+The installed and portable Windows versions share settings and saved passwords for the same Windows account.
 
 | Requirement | Details |
 |---|---|
 | Mac | Screen Sharing enabled. High-Performance mode requires Apple Silicon + macOS 14+; older Macs fall back to standard RFB |
 | Network | Direct **TCP 5900** and **UDP 5900–5901** (LAN, Tailscale, WireGuard, ZeroTier). TCP-only tunnels fall back to RFB. **Nearby** uses multicast DNS (UDP 5353) on the local network |
 
-Unsigned pre-release: if Windows SmartScreen warns on first launch, choose **More info → Run anyway** (check `SHA256SUMS.txt`). Allow inbound UDP if Windows Firewall prompts.
+Unsigned Windows builds may trigger SmartScreen. Verify the download against `SHA256SUMS.txt`, then choose **More info → Run anyway** if prompted. Allow inbound UDP if Windows Firewall prompts.
 
 ## Windows usage
 
@@ -78,6 +81,8 @@ An x64 and arm64 app with the same launcher and settings, except connection metr
 | Video & audio | High-Performance UDP streams use SRTP / SRTCP (AES-256-CTR with HMAC-SHA1-80 tags and replay protection), keyed over the encrypted TCP session |
 
 There is no outer TLS layer or host key pinning: the initial handshake and `ServerInit` metadata (such as desktop name and initial size) are unencrypted, and Apple's TCP record layer predates modern AEAD ciphers. Do not expose port 5900 directly to the internet; on untrusted networks such as hotel Wi-Fi, connect over **Tailscale**, **WireGuard** or another VPN.
+
+OrchardScreen stores settings, connection history, optional screen pictures and connection metrics only in your local app data folder. Saved passwords go to Windows Credential Manager or the Linux desktop keyring. OrchardScreen sends no telemetry and does not connect to third-party servers.
 
 ## Development
 

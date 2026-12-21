@@ -133,7 +133,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd out/release
-          archives=(OrchardScreen-"$RELEASE_TAG"-win-{x64,arm64}.zip OrchardScreen-"$RELEASE_TAG"-linux-{x64,arm64}.tar.gz)
+          archives=(
+            OrchardScreen-"$RELEASE_TAG"-win-{x64,arm64}.zip
+            OrchardScreen-"$RELEASE_TAG"-win-{x64,arm64}-setup.exe
+            OrchardScreen-"$RELEASE_TAG"-linux-{x64,arm64}.tar.gz
+          )
           for file in "${archives[@]}"; do cat "$file.sha256"; done > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
           args=()

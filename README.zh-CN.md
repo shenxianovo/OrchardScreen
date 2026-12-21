@@ -27,20 +27,23 @@
 ## 下载与运行
 
 1. 在 Mac 上开启 **屏幕共享**（**系统设置 → 通用 → 共享**）。
-2. 前往 [Releases](https://github.com/shenxianovo/OrchardScreen/releases)，按系统和处理器架构选择压缩包，文件名均以 `OrchardScreen-v<version>-` 开头。
-3. 完整解压后按下表启动。在**附近**或 **Tailscale** 中选择 Mac，也可以输入 IP、`.local` 主机名或 Tailscale 名称，再用 macOS 登录用户名和密码连接。Windows 会将记住的密码存入凭据管理器。
+2. 前往 [Releases](https://github.com/shenxianovo/OrchardScreen/releases)，按系统和处理器架构选择下载文件，文件名均以 `OrchardScreen-v<version>-` 开头。
+3. 按下表启动应用。在**附近**或 **Tailscale** 中选择 Mac，也可以输入 IP、`.local` 主机名或 Tailscale 名称，再用 macOS 登录用户名和密码连接。
 
 | 下载 | 启动方式 | 系统要求 |
 |---|---|---|
-| `win-x64.zip` 或 `win-arm64.zip` | 打开 `OrchardScreen.exe` | Windows 10 2004+ 或 Windows 11 |
+| Windows 安装版 — `win-x64-setup.exe` 或 `win-arm64-setup.exe` | 仅为当前用户安装，无需管理员权限。安装后从开始菜单打开 **OrchardScreen** | Windows 10 2004+ 或 Windows 11 |
+| Windows 便携版 — `win-x64.zip` 或 `win-arm64.zip` | 完整解压 ZIP，打开 `OrchardScreen` 文件夹中的 `OrchardScreen.exe` | Windows 10 2004+ 或 Windows 11 |
 | `linux-x64.tar.gz` 或 `linux-arm64.tar.gz` | 用 `tar -xzf` 解压，在解压目录运行 `./orchardscreen` | glibc 2.35+、Fontconfig、ICU 和 X11 或 XWayland。播放声音需要 PulseAudio 客户端库，以及 PulseAudio 或启用了 PulseAudio 兼容服务的 PipeWire |
+
+同一 Windows 账户下，安装版和便携版共享设置和已保存的密码。
 
 | 要求 | 说明 |
 |---|---|
 | Mac | 开启「屏幕共享」。高性能模式需 Apple Silicon + macOS 14+；旧设备或旧系统自动回退到标准 RFB |
 | 网络 | 需直通 **TCP 5900** 与 **UDP 5900–5901**（局域网、Tailscale、WireGuard、ZeroTier）；仅转发 TCP 的隧道会回退到 RFB。**附近**使用局域网内的多播 DNS（UDP 5353） |
 
-当前预览版未签名，首次启动若触发 SmartScreen，点 **更多信息 → 仍要运行**（可用 `SHA256SUMS.txt` 校验）；弹出 Windows 防火墙提示时允许入站 UDP。
+当前版本未签名。若触发 Windows SmartScreen，请先用 `SHA256SUMS.txt` 校验下载文件，再点 **更多信息 → 仍要运行**。弹出 Windows 防火墙提示时允许入站 UDP。
 
 ## Windows 使用说明
 
@@ -78,6 +81,8 @@ x64 和 arm64 客户端，启动器和设置与 Windows 相同（没有连接指
 | 音视频流 | 高性能模式的 UDP 视频与音频流使用 SRTP / SRTCP（AES-256-CTR + HMAC-SHA1-80 认证标签与防重放保护），密钥经已加密的 TCP 会话协商 |
 
 协议没有外层 TLS，也不做主机公钥校验：连接初期握手和 `ServerInit` 元数据（如桌面名和初始尺寸）为明文，且 Apple 的 TCP 记录层使用的是较旧的 CBC + SHA-1 方案而非现代 AEAD。请勿将 5900 端口直接暴露到公网；在酒店 Wi-Fi 等不可信网络上，请通过 **Tailscale**、**WireGuard** 或其他 VPN 连接。
+
+设置、连接历史、可选的屏幕快照和连接指标仅保存在本机应用数据目录。已保存的密码存入 Windows 凭据管理器或 Linux 桌面密钥环。OrchardScreen 不上传遥测数据，也不连接第三方服务器。
 
 ## 开发与构建
 

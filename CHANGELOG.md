@@ -2,7 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+- Per-user Windows installers with a Start menu shortcut (`win-x64-setup.exe`, `win-arm64-setup.exe`)
+
 ### Changed
+- Portable Windows ZIPs now extract into the same `OrchardScreen/` folder across versions
 - Replace the static Arch Linux `PKGBUILD` with a release-rendered template
 
 ## [0.4.1] - 2026-12-14

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- Replace the static Arch Linux `PKGBUILD` with a release-rendered template
+
 ## [0.4.1] - 2026-12-14
 
 ### Fixed

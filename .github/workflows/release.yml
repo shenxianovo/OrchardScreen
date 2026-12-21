@@ -4,9 +4,14 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_aur_tag:
+        description: 'Publish an existing stable tag (e.g. v0.4.1) to AUR only. Leave blank for normal release detection.'
+        type: string
+        required: false
 
 concurrency:
-  group: portable-release
+  group: ${{ inputs.publish_aur_tag != '' && 'publish-aur-dispatch' || 'portable-release' }}
   cancel-in-progress: false
 
 permissions:
@@ -16,10 +21,13 @@ jobs:
   detect:
     runs-on: ubuntu-latest
     outputs:
-      should_release: ${{ steps.changelog.outputs.should_release }}
+      should_release: ${{ steps.changelog.outputs.should_release || 'false' }}
       version: ${{ steps.changelog.outputs.version }}
       tag: ${{ steps.changelog.outputs.tag }}
       prerelease: ${{ steps.changelog.outputs.prerelease }}
+      aur_publish: ${{ steps.aur.outputs.aur_publish }}
+      aur_version: ${{ steps.aur.outputs.aur_version }}
+      aur_tag: ${{ steps.aur.outputs.aur_tag }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,7 +35,33 @@ jobs:
           persist-credentials: false
       - name: Detect release from CHANGELOG.md
         id: changelog
+        if: inputs.publish_aur_tag == ''
         run: node scripts/release-changelog.mjs --detect --manifest Directory.Build.props --github-output "$GITHUB_OUTPUT"
+      - name: Select stable release for AUR
+        id: aur
+        env:
+          PUBLISH_AUR_TAG: ${{ inputs.publish_aur_tag }}
+          SHOULD_RELEASE: ${{ steps.changelog.outputs.should_release }}
+          PRERELEASE: ${{ steps.changelog.outputs.prerelease }}
+          RELEASE_TAG: ${{ steps.changelog.outputs.tag }}
+        run: |
+          if [[ -n $PUBLISH_AUR_TAG ]]; then
+            tag=$PUBLISH_AUR_TAG
+            if [[ ! $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || ! git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
+              echo "publish_aur_tag must be an existing stable tag (vX.Y.Z)." >&2
+              exit 1
+            fi
+          elif [[ $SHOULD_RELEASE == true && $PRERELEASE == false ]]; then
+            tag=$RELEASE_TAG
+          else
+            echo "aur_publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "aur_publish=true"
+            echo "aur_tag=$tag"
+            echo "aur_version=${tag#v}"
+          } >> "$GITHUB_OUTPUT"
 
   package:
     needs: detect
@@ -106,3 +140,111 @@ jobs:
           if [[ $RELEASE_PRERELEASE == true ]]; then args+=(--prerelease); fi
           gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --title "OrchardScreen $RELEASE_TAG" \
             --notes-file ../notes.md "${args[@]}" "${archives[@]}" SHA256SUMS.txt
+
+  # TODO: Set repository variable AUR_PUBLISH_ENABLED=true after registering the AUR account
+  # and adding the SSH public key matching secrets.AUR_SSH_KEY to the AUR profile.
+  publish_aur:
+    needs: [detect, release]
+    concurrency:
+      group: publish-aur
+      cancel-in-progress: false
+    if: >-
+      always() && !cancelled() &&
+      vars.AUR_PUBLISH_ENABLED == 'true' &&
+      github.repository == 'shenxianovo/OrchardScreen' && github.ref == 'refs/heads/main' &&
+      needs.detect.result == 'success' && needs.detect.outputs.aur_publish == 'true' &&
+      (needs.release.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish_aur_tag != '' && needs.release.result == 'skipped'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      RELEASE_VERSION: ${{ needs.detect.outputs.aur_version }}
+      RELEASE_TAG: ${{ needs.detect.outputs.aur_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify Linux release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          work="$RUNNER_TEMP/arch"
+          if ! git rev-parse --verify --quiet "refs/tags/$RELEASE_TAG" >/dev/null; then
+            git fetch origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          fi
+          release_state=$(gh release view "$RELEASE_TAG" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"')
+          if [[ $release_state != 'false false' ]]; then
+            echo "Release $RELEASE_TAG is draft or prerelease ($release_state); refusing to publish to AUR." >&2
+            exit 1
+          fi
+          mkdir -p "$work/assets"
+          x64="OrchardScreen-${RELEASE_TAG}-linux-x64.tar.gz"
+          arm64="OrchardScreen-${RELEASE_TAG}-linux-arm64.tar.gz"
+          gh release download "$RELEASE_TAG" --dir "$work/assets" \
+            --pattern SHA256SUMS.txt --pattern "$x64" --pattern "$arm64"
+          (
+            cd "$work/assets"
+            for archive in "$x64" "$arm64"; do
+              checksum=$(sha256sum "$archive")
+              if ! grep -Fxq "$checksum" SHA256SUMS.txt; then
+                echo "Missing or incorrect SHA-256 for $archive." >&2
+                exit 1
+              fi
+            done
+          )
+          git show "refs/tags/${RELEASE_TAG}:docs/images/OrchardScreen-512.png" > "$work/icon.png"
+      - name: Render PKGBUILD and generate .SRCINFO
+        run: |
+          work="$RUNNER_TEMP/arch"
+          node scripts/render-arch-pkg.mjs --version "$RELEASE_VERSION" \
+            --sums "$work/assets/SHA256SUMS.txt" --icon "$work/icon.png" --out-dir "$work/recipe"
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            --env HOME=/tmp \
+            --volume "$work/recipe:/work" --workdir /work \
+            archlinux:base-devel \
+            makepkg --printsrcinfo > "$work/recipe/.SRCINFO"
+          test -s "$work/recipe/.SRCINFO"
+          grep -Fxq $'\tpkgver = '"$RELEASE_VERSION" "$work/recipe/.SRCINFO"
+      - name: Publish orchardscreen-bin to AUR
+        env:
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/arch"
+          if [[ -z $AUR_SSH_KEY ]]; then
+            echo "Missing AUR_SSH_KEY secret." >&2
+            exit 1
+          fi
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$AUR_SSH_KEY" > "$ssh_dir/key"
+          unset AUR_SSH_KEY
+          ssh-keyscan -T 10 -t ed25519 aur.archlinux.org > "$ssh_dir/known_hosts"
+          fingerprint=$(ssh-keygen -E sha256 -lf "$ssh_dir/known_hosts" | awk '{print $2}' | sort -u)
+          if [[ $fingerprint != 'SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4' ]]; then
+            echo "Unexpected SSH host key for aur.archlinux.org." >&2
+            exit 1
+          fi
+          export GIT_SSH_COMMAND="ssh -i '$ssh_dir/key' -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$ssh_dir/known_hosts'"
+          git -c init.defaultBranch=master clone ssh://aur@aur.archlinux.org/orchardscreen-bin.git "$work/aur"
+          cd "$work/aur"
+          if [[ -f .SRCINFO ]]; then
+            current=$(awk '$1 == "pkgver" && $2 == "=" {print $3; exit}' .SRCINFO)
+            test -n "$current"
+            comparison=$(docker run --rm --network none archlinux:base-devel vercmp "$RELEASE_VERSION" "$current")
+            if [[ $comparison != 1 ]]; then
+              echo "AUR version $current is already at or above $RELEASE_VERSION, skipping."
+              exit 0
+            fi
+            message="Update to $RELEASE_VERSION"
+          else
+            message="Add orchardscreen-bin $RELEASE_VERSION"
+          fi
+          cp "$work/recipe/"{PKGBUILD,.SRCINFO,orchardscreen.desktop} "$GITHUB_WORKSPACE/LICENSE" .
+          git add PKGBUILD .SRCINFO orchardscreen.desktop LICENSE
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "$message"
+          git push origin HEAD:master

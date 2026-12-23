@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- Windows: scale the Mac pointer with the local display so it stays visible on high-DPI screens
+
 ## [0.4.2] - 2026-12-21
 
 ### Added

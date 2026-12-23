@@ -54,6 +54,7 @@ public sealed partial class RemoteView : UserControl
     private ModifierLayout modifiers;
     private bool systemKeys, updatingBars, released;
     private readonly PointerState pointer = new();
+    private CursorShape? cursorShape;
     private InputCursor? remoteCursor;
     private bool showingRemote;
     private readonly WheelAccumulator wheel = new();
@@ -133,7 +134,12 @@ public sealed partial class RemoteView : UserControl
         vertical.ValueChanged += (_, _) => UpdateView();
         panel.SizeChanged += (_, _) => UpdateView();
         SizeChanged += (_, _) => ViewportChanged?.Invoke();
-        panel.CompositionScaleChanged += (_, _) => { UpdateView(); ViewportChanged?.Invoke(); };
+        panel.CompositionScaleChanged += (_, _) =>
+        {
+            RefreshRemoteCursor();
+            UpdateView();
+            ViewportChanged?.Invoke();
+        };
         Loaded += (_, _) => { SetupKeyboard(); UpdateView(); ViewportChanged?.Invoke(); };
         Unloaded += (_, _) => Detach();
         GotFocus += (_, _) => UpdateFocus();
@@ -198,8 +204,7 @@ public sealed partial class RemoteView : UserControl
                     cursorShape = shape;
                     if (DesktopPointerActive) SetOverlayShape();
                 }
-                remoteCursor = cursors.Get(shape);
-                if (showingRemote && !DesktopPointerActive) picture.SetCursor(remoteCursor);
+                RefreshRemoteCursor();
             }
             catch (Exception error) when (relativeMouse != null) { StopDesktopPointer(error.Message); }
         });
@@ -396,6 +401,13 @@ public sealed partial class RemoteView : UserControl
 
     /// <summary>The view has focus and the keyboard was not released with the local shortcut.</summary>
     private bool InControl => !released && XamlRoot is not null && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), this);
+
+    private void RefreshRemoteCursor()
+    {
+        if (cursorShape == null) return;
+        remoteCursor = cursors.Get(cursorShape, panel.CompositionScaleX);
+        if (showingRemote && !DesktopPointerActive) picture.SetCursor(remoteCursor);
+    }
 
     private void ShowRemoteCursor(bool remote)
     {

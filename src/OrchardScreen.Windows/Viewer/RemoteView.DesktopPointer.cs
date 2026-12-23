@@ -17,7 +17,6 @@ public sealed partial class RemoteView
     private readonly DesktopPointer desktopPointer = new();
     private RelativeMouse? relativeMouse;
     private PointerWarp? lastWarp;
-    private CursorShape? cursorShape;
     private uint? desktopContact;
     internal bool DesktopPointerActive => desktopPointer.Active;
     internal bool ShowingVideo => renderer?.ShowingVideo == true;
@@ -137,11 +136,11 @@ public sealed partial class RemoteView
         var shape = cursorShape.Geometry;
         double x = view.Left + (pos.X - r.X) * view.DrawWidth / r.Width;
         double y = view.Top + (pos.Y - r.Y) * view.DrawHeight / r.Height;
-        double dpiX = view.Surface.DpiX, dpiY = view.Surface.DpiY;
-        cursorImage.Width = shape.Width * view.Scale / dpiX;
-        cursorImage.Height = shape.Height * view.Scale / dpiY;
-        Canvas.SetLeft(cursorImage, (x - shape.X * view.Scale) / dpiX);
-        Canvas.SetTop(cursorImage, (y - shape.Y * view.Scale) / dpiY);
+        // XAML scales the cursor's DIPs. Only the pointer position follows the video zoom.
+        cursorImage.Width = shape.Width;
+        cursorImage.Height = shape.Height;
+        Canvas.SetLeft(cursorImage, x / view.Surface.DpiX - shape.X);
+        Canvas.SetTop(cursorImage, y / view.Surface.DpiY - shape.Y);
         cursorImage.Visibility = Visibility.Visible;
     }
 

@@ -9,48 +9,78 @@ namespace OrchardScreen.Windows.Input;
 
 internal sealed class CursorCache : IDisposable
 {
-    private readonly Dictionary<uint, (CursorShape Shape, InputCursor Cursor)> entries = [];
+    private readonly Dictionary<uint, (CursorShape Shape, float Scale, InputCursor Cursor)> entries = [];
 
-    public InputCursor Get(CursorShape shape)
+    public InputCursor Get(CursorShape shape, float scale)
     {
-        if (entries.TryGetValue(shape.Id, out var entry) && ReferenceEquals(entry.Shape, shape))
+        if (entries.TryGetValue(shape.Id, out var entry) && ReferenceEquals(entry.Shape, shape) && entry.Scale == scale)
             return entry.Cursor;
-        var cursor = Create(shape);
-        entries[shape.Id] = (shape, cursor);
+        var cursor = Create(shape, scale);
+        entries[shape.Id] = (shape, scale, cursor);
         entry.Cursor?.Dispose();
         return cursor;
     }
 
-    private static unsafe InputCursor Create(CursorShape shape)
+    // Mac cursor geometry is in points. A native HCURSOR needs physical pixels,
+    // independent of the zoom applied to the remote desktop.
+    internal static (Rectangle Geometry, byte[] Bgra) Rasterize(CursorShape shape, float scale)
     {
         // Empty images use a transparent native cursor. A null ProtectedCursor
         // can inherit the arrow from an ancestor.
+        if (shape.Bgra.IsEmpty) return (new(0, 0, 1, 1), new byte[4]);
+
         var r = shape.Geometry;
-        bool empty = shape.Bgra.IsEmpty;
-        int w = empty ? 1 : r.Width, h = empty ? 1 : r.Height;
+        var pixels = shape.Bgra.ToArray();
+        // Premultiply before filtering so transparent pixels don't tint the edges.
+        for (int i = 0; i < pixels.Length; i += 4)
+            for (int c = i; c < i + 3; c++)
+                pixels[c] = (byte)((pixels[c] * pixels[i + 3] + 127) / 255);
+
+        int Scaled(int value) => (int)Math.Round(value * scale, MidpointRounding.AwayFromZero);
+        int w = Scaled(r.Width), h = Scaled(r.Height);
+        // Keep unusually large server-supplied images within the decoder's pixel budget.
+        if (scale <= 1 || (long)w * h > (4 << 20)) return (r, pixels);
+        var geometry = new Rectangle(Scaled(r.X), Scaled(r.Y), w, h);
+        var result = new byte[w * h * 4];
+        for (int y = 0; y < h; y++)
+        {
+            var (y0, y1, fy) = Sample(y, r.Height, h);
+            for (int x = 0; x < w; x++)
+            {
+                var (x0, x1, fx) = Sample(x, r.Width, w);
+                for (int c = 0; c < 4; c++)
+                {
+                    double Row(int row) => double.Lerp(pixels[(row * r.Width + x0) * 4 + c],
+                        pixels[(row * r.Width + x1) * 4 + c], fx);
+                    result[(y * w + x) * 4 + c] = (byte)Math.Round(double.Lerp(Row(y0), Row(y1), fy));
+                }
+            }
+        }
+        return (geometry, result);
+
+        static (int First, int Second, double Weight) Sample(int index, int source, int target)
+        {
+            double position = Math.Clamp((index + 0.5) * source / target - 0.5, 0, source - 1);
+            int first = (int)position;
+            return (first, Math.Min(first + 1, source - 1), position - first);
+        }
+    }
+
+    private static unsafe InputCursor Create(CursorShape shape, float scale)
+    {
+        var (r, pixels) = Rasterize(shape, scale);
+        int w = r.Width, h = r.Height;
         BitmapHeader header = new() { Size = 40, Width = w, Height = -h, Planes = 1, Bits = 32 };
         nint color = CreateDIBSection(0, ref header, 0, out var bits, 0, 0);
         if (color == 0) throw new Win32Exception();
         nint mask = 0, cursor = 0;
         try
         {
-            var dest = new Span<byte>((void*)bits, checked(w * h * 4));
+            pixels.CopyTo(new Span<byte>((void*)bits, checked(w * h * 4)));
             int stride = ((w + 15) / 16) * 2;
             var andMask = new byte[stride * h];
-            // §8.3 sends colour and alpha as separate planes; this treats the colour as
-            // straight (not premultiplied) alpha, which is unverified until a live cursor
-            // is checked for colour > alpha. Win32 32-bit cursors expect premultiplied BGRA.
-            var src = shape.Bgra.Span;
             for (int i = 0; i < w * h; i++)
-            {
-                int p = i * 4;
-                int alpha = empty ? 0 : src[p + 3];
-                dest[p] = Premultiply(src, p, alpha, empty);
-                dest[p + 1] = Premultiply(src, p + 1, alpha, empty);
-                dest[p + 2] = Premultiply(src, p + 2, alpha, empty);
-                dest[p + 3] = (byte)alpha;
-                if (alpha == 0) andMask[i / w * stride + i % w / 8] |= (byte)(0x80 >> i % w % 8);
-            }
+                if (pixels[i * 4 + 3] == 0) andMask[i / w * stride + i % w / 8] |= (byte)(0x80 >> i % w % 8);
             mask = CreateBitmap(w, h, 1, 1, andMask);
             if (mask == 0) throw new Win32Exception();
             IconInfo info = new() { X = (uint)Math.Clamp(r.X, 0, w - 1), Y = (uint)Math.Clamp(r.Y, 0, h - 1),
@@ -79,17 +109,10 @@ internal sealed class CursorCache : IDisposable
     {
         var bitmap = new Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap(shape.Geometry.Width, shape.Geometry.Height);
         using var pixels = bitmap.PixelBuffer.AsStream();
-        var bgra = shape.Bgra.ToArray();
-        for (int i = 0; i < bgra.Length; i += 4)
-            for (int channel = 0; channel < 3; channel++)
-                bgra[i + channel] = Premultiply(bgra, i + channel, bgra[i + 3], false);
-        pixels.Write(bgra);
+        pixels.Write(Rasterize(shape, 1).Bgra);
         bitmap.Invalidate();
         return bitmap;
     }
-
-    private static byte Premultiply(ReadOnlySpan<byte> src, int index, int alpha, bool empty) =>
-        empty ? (byte)0 : (byte)((src[index] * alpha + 127) / 255);
 
     public void Dispose()
     {

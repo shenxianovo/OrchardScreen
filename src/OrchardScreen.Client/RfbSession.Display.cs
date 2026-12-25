@@ -19,6 +19,13 @@ public sealed partial class RfbSession
         ? Messages.DynamicDisplayConfiguration(mode, Probe.Rotations)
         : Messages.DisplayConfiguration(mode);
 
+    private byte[] CurrentDisplayConfiguration()
+    {
+        var region = VideoRegion(DesktopLayout);
+        return layoutRequests.LastOrDefault(r => r.Configuration != null)?.Configuration
+            ?? DisplayConfiguration(new(region.Pixels.Width, region.Pixels.Height, region.LogicalWidth, region.LogicalHeight));
+    }
+
     // Screen Sharing reconfigures the virtual display on the new agent even at the same size.
     // Its 0x451 reply then drives a fresh media offer through the normal resize path.
     private ValueTask RestoreVirtualDisplay(CancellationToken ct)
@@ -26,11 +33,10 @@ public sealed partial class RfbSession
         lock (lifetime)
         {
             if (disposed || !options.CreateDisplay || media is not { } stream) return default;
-            // The old agent's UDP port can close before the switch notification reaches the reader.
-            if (stream.State is not (MediaState.Active or MediaState.Negotiating) && !stream.IsTransientFailure) return default;
-            var region = VideoRegion(DesktopLayout);
-            var configuration = layoutRequests.LastOrDefault(r => r.Configuration != null)?.Configuration
-                ?? DisplayConfiguration(new(region.Pixels.Width, region.Pixels.Height, region.LogicalWidth, region.LogicalHeight));
+            // The old agent may close its UDP port or miss the fallback configuration before the switch.
+            if (stream.State is not (MediaState.Active or MediaState.Negotiating) &&
+                !stream.IsTransientFailure && PendingDisplayRequest() is null) return default;
+            var configuration = CurrentDisplayConfiguration();
             var selection = layoutRequests.LastOrDefault(r => r.Configuration == null);
 
             // The old agent may never answer. Reissue the latest size and any outstanding display selection.
@@ -89,6 +95,8 @@ public sealed partial class RfbSession
 
     private ValueTask SendResize(byte[] configuration, CancellationToken ct, bool restoringSession = false)
     {
+        // Even a same-size 0x1d stops the Mac's UDP sender until the next 0x1c.
+        mediaOffered = false;
         var reply = layoutRequests.AddLast(new LayoutRequest(configuration, restoringSession));
         return SendLayoutRequest(reply, io.Send("SetDisplayConfiguration", configuration, ct));
     }

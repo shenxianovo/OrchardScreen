@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- Stop the Mac's HEVC stream while a virtual display uses framebuffer fallback, freeing bandwidth until video resumes
+
 ## [0.4.4] - 2026-12-25
 
 ### Fixed

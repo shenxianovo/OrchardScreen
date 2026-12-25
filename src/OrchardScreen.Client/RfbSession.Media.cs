@@ -10,6 +10,7 @@ public sealed partial class RfbSession
     private volatile MediaSession? media;
     private volatile TaskCompletionSource? retrySettled;
     private Task? framebufferResume;
+    private bool mediaOffered; // Last 0x1c was queued after the last 0x1d. Guarded by lifetime.
     private (int Audio, int Video)? announcedPorts;
     private bool awaitingSwitchAnnouncement;
     private bool reofferRequested;
@@ -147,9 +148,7 @@ public sealed partial class RfbSession
             lock (lifetime)
             {
                 if (created.State != MediaState.Negotiating) return;
-                sending = retry
-                    ? io.Send("SetEncodings", Messages.SetEncodings([0x3f2, .. Encodings]), ct, ("MediaStreamOptions", offer))
-                    : io.Send("MediaStreamOptions", offer, ct);
+                sending = SendMediaOffer(offer, retry, ct);
             }
             await sending.ConfigureAwait(false);
             created.OfferSent(Stopwatch.GetTimestamp());
@@ -163,6 +162,14 @@ public sealed partial class RfbSession
         {
             if (offer is not null) CryptographicOperations.ZeroMemory(offer);
         }
+    }
+
+    private ValueTask SendMediaOffer(byte[] offer, bool retry, CancellationToken ct)
+    {
+        mediaOffered = true;
+        return retry
+            ? io.Send("SetEncodings", Messages.SetEncodings([0x3f2, .. Encodings]), ct, ("MediaStreamOptions", offer))
+            : io.Send("MediaStreamOptions", offer, ct);
     }
 
     private async ValueTask ReofferIfChanged(CancellationToken ct)
@@ -189,19 +196,21 @@ public sealed partial class RfbSession
         reofferRequested = false;
         try
         {
-            await io.Send("MediaStreamOptions", offer, ct);
+            ValueTask sending;
+            lock (lifetime)
+            {
+                if (disposed || media != active || active.State != MediaState.Active) return;
+                sending = SendMediaOffer(offer, retry: false, ct);
+            }
+            await sending;
             active.OfferSent(Stopwatch.GetTimestamp());
             Count("media re-offer");
         }
         finally { CryptographicOperations.ZeroMemory(offer); }
     }
 
-    /// <summary>Back on the framebuffer path after media fails or stops. While 0x3f2 stays advertised the Mac
-    /// answers framebuffer requests with metadata only, so first advertise the list without it, then ask
-    /// for a full frame, which restarts the request-per-update cycle. Live 2026-11-29: the full frame came
-    /// 770 ms after media ended. The pixels from before video are stale, so the reader
-    /// starts a fresh framebuffer that is complete again only once the full frame has covered it.
-    /// A closed session surfaces its error on the reader.</summary>
+    /// <summary>Withdrawing 0x3f2 restores RFB pixels, but the Mac keeps sending UDP. Reapply the
+    /// virtual display's current size to stop that stream. A retry can start it on the same connection.</summary>
     internal Task ResumeFramebuffer(MediaSession ended)
     {
         lock (lifetime)
@@ -216,7 +225,11 @@ public sealed partial class RfbSession
         Volatile.Write(ref resync, 1);
         try
         {
-            await io.Send("SetEncodings", Messages.SetEncodings(Encodings), CancellationToken.None);
+            // Queue both writes under lifetime so a concurrent resize or retry sees the pending layout.
+            var withdraw = io.Send("SetEncodings", Messages.SetEncodings(Encodings), CancellationToken.None);
+            if (options.CreateDisplay && mediaOffered)
+                withdraw = SentBoth(withdraw, SendResize(CurrentDisplayConfiguration(), CancellationToken.None));
+            await withdraw;
             await SelectFramebufferDisplay(CancellationToken.None, resuming: true);
             await RearmFramebuffer(CancellationToken.None);
         }
@@ -252,13 +265,15 @@ public sealed partial class RfbSession
         {
             ct.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(disposed, this);
-            if (!options.Media || IsMediaBusy || DisplayRequestPending || announcedPorts is not { } currentPorts ||
+            if (!options.Media || IsMediaBusy || announcedPorts is not { } currentPorts ||
                 media is not { State: MediaState.Failed } failed || failed.EndReason == MediaEndReason.BindFailed)
                 return false;
+            // A retry can observe Failed before the failure callback has queued the stop request.
+            resumed = ResumeFramebuffer(failed);
+            if (DisplayRequestPending) return false;
             previous = failed;
             ports = currentPorts;
             retrySettled = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            resumed = ResumeFramebuffer(previous);
         }
         try
         {

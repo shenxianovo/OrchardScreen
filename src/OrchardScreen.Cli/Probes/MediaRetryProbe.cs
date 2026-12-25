@@ -89,7 +89,8 @@ internal static class MediaRetryProbe
                 if (media.State == MediaState.Active)
                     media.Stop("Probe: simulated recovery timeout.", MediaEndReason.RecoveryTimeout);
                 long stopped = Stopwatch.GetTimestamp();
-                while (Interlocked.Read(ref completeFrames) == before && Stopwatch.GetElapsedTime(stopped).TotalSeconds < 5)
+                while ((Interlocked.Read(ref completeFrames) == before || session.DisplayRequestPending) &&
+                    Stopwatch.GetElapsedTime(stopped).TotalSeconds < 5)
                     await Task.Delay(25, ct);
                 Console.WriteLine($"Fallback {round + 1}: RFB resumed = {Interlocked.Read(ref completeFrames) > before}");
             }

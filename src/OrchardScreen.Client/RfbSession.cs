@@ -142,9 +142,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         io.TraceRead("FramebufferUpdate (0x44f)", io.Received - 52);
         initialLayoutPending = true;
         if (options.CreateDisplay)
-            await io.Send("SetDisplayConfiguration", options.DynamicResolution
-                ? Messages.DynamicDisplayConfiguration(InitialMode, Probe.Rotations)
-                : Messages.DisplayConfiguration(InitialMode), ct);
+            await io.Send("SetDisplayConfiguration", DisplayConfiguration(InitialMode), ct);
         await io.Send("SetEncodings", Messages.SetEncodings(options.Media ? [0x3f2, .. Encodings] : Encodings), ct);
         var wanted = options.Depth == PixelDepth.Bits16 ? Messages.SetPixelFormat565 : Messages.SetPixelFormat;
         if (format.Bits != wanted[4] || !format.Supported)
@@ -212,8 +210,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
             disposed = true;
             foreach (var upload in uploads.Values) upload.Disconnect();
             FailClipboardRequests();
-            foreach (var request in layoutRequests) request.Confirmation?.TrySetCanceled();
-            layoutRequests.Clear();
+            CancelLayoutRequests();
         }
         media?.Dispose();
         client.Dispose();

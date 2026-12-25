@@ -10,7 +10,8 @@ public sealed partial class RfbSession
     private volatile MediaSession? media;
     private volatile TaskCompletionSource? retrySettled;
     private Task? framebufferResume;
-    private byte[]? firstAnnouncement;
+    private (int Audio, int Video)? announcedPorts;
+    private bool awaitingSwitchAnnouncement;
     private bool reofferRequested;
     private PresentationRegion offeredRegion; // Written by the reader and by retries; guarded by lifetime.
     private PresentationRegion OfferedRegion
@@ -69,12 +70,25 @@ public sealed partial class RfbSession
             await ReofferIfChanged(ct);
             return;
         }
-        if (type != 1 || media is not null) return;
+        if (type != 1 || media is not null && !awaitingSwitchAnnouncement) return;
+        (int Audio, int Video)? ports = payload.Length >= 22 && Wire.U16(payload, 8) != 0 && Wire.U16(payload, 14) != 0
+            ? (Wire.U16(payload, 8), Wire.U16(payload, 14)) : null;
         Report($"Media announcement {Convert.ToHexString(payload.AsSpan(0, Math.Min(payload.Length, 32)))}");
-        await StartMedia(payload, retry: false, ct);
+        if (media is not null)
+        {
+            // The new agent's announcement can even follow the answer to our same-size offer.
+            if (ports is not null)
+            {
+                lock (lifetime) announcedPorts = ports;
+                awaitingSwitchAnnouncement = false;
+                await ReofferIfChanged(ct);
+            }
+            return;
+        }
+        await StartMedia(ports, retry: false, ct);
     }
 
-    private async ValueTask StartMedia(byte[] payload, bool retry, CancellationToken ct)
+    private async ValueTask StartMedia((int Audio, int Video)? ports, bool retry, CancellationToken ct)
     {
         MediaSession created;
         string? bindError = null;
@@ -82,12 +96,12 @@ public sealed partial class RfbSession
         lock (lifetime)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            if (payload.Length < 22 || Wire.U16(payload, 8) == 0 || Wire.U16(payload, 14) == 0)
+            if (ports is not { } requested)
                 created = new(MediaState.Unavailable, MediaEndReason.NoPorts);
             else
             {
                 var local = ((IPEndPoint)client.Client.LocalEndPoint!).Address;
-                try { created = new(local, Wire.U16(payload, 8), Wire.U16(payload, 14), PendingDisplayRequest, retry); }
+                try { created = new(local, requested.Audio, requested.Video, PendingDisplayRequest, retry); }
                 catch (SocketException error)
                 {
                     bindError = error.Message;
@@ -103,7 +117,7 @@ public sealed partial class RfbSession
             };
             if (created.State == MediaState.Negotiating)
             {
-                firstAnnouncement ??= payload;
+                announcedPorts ??= ports;
                 // A retry offers the previously captured display again, but only its answer confirms it.
                 videoTarget = videoTarget?.DisplayId is { } previous ? new(previous, null) : null;
                 offeredRegion = VideoRegion(DesktopLayout);
@@ -155,6 +169,17 @@ public sealed partial class RfbSession
     {
         if (media is not { State: MediaState.Active, ReofferPending: false } active ||
             displayLayout is not { } layout) return;
+        if (announcedPorts is { } ports && ports != active.Ports && (reofferRequested || !DisplayRequestPending))
+        {
+            lock (lifetime)
+            {
+                if (disposed || media != active || active.State != MediaState.Active) return;
+                media = null; // Retiring these sockets must not withdraw HEVC on the control connection.
+            }
+            active.Dispose();
+            await StartMedia(ports, retry: false, ct);
+            return;
+        }
         var region = VideoRegion(layout);
         var offered = OfferedRegion;
         if (!reofferRequested && region.PixelSize == offered.PixelSize && region.LogicalSize == offered.LogicalSize) return;
@@ -217,21 +242,21 @@ public sealed partial class RfbSession
 
     private int[] Encodings => [.. (Probe.Encodings ?? Messages.Encodings).Where(e => e != 0x3f2)];
 
-    /// <summary>Starts a fresh offer on the first announcement's UDP ports after framebuffer fallback.</summary>
+    /// <summary>Starts a fresh offer on the current agent's UDP ports after framebuffer fallback.</summary>
     public async Task<bool> RetryMediaAsync(CancellationToken ct)
     {
         MediaSession previous;
-        byte[] announcement;
+        (int Audio, int Video) ports;
         Task resumed;
         lock (lifetime)
         {
             ct.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(disposed, this);
-            if (!options.Media || IsMediaBusy || DisplayRequestPending || firstAnnouncement is null ||
+            if (!options.Media || IsMediaBusy || DisplayRequestPending || announcedPorts is not { } currentPorts ||
                 media is not { State: MediaState.Failed } failed || failed.EndReason == MediaEndReason.BindFailed)
                 return false;
             previous = failed;
-            announcement = firstAnnouncement;
+            ports = currentPorts;
             retrySettled = new(TaskCreationOptions.RunContinuationsAsynchronously);
             resumed = ResumeFramebuffer(previous);
         }
@@ -241,7 +266,7 @@ public sealed partial class RfbSession
             previous.Dispose();
             ct.ThrowIfCancellationRequested();
             Report($"Retrying HEVC after {previous.EndReason} on the existing connection");
-            await StartMedia(announcement, retry: true, ct).ConfigureAwait(false);
+            await StartMedia(ports, retry: true, ct).ConfigureAwait(false);
         }
         finally
         {

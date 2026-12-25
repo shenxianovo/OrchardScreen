@@ -19,17 +19,19 @@ public class MediaNegotiationTests
         private CancellationToken ct;
         public RfbSession Session { get; private set; } = null!;
 
-        public static async Task<Fixture> Connect(bool media, CancellationToken ct, bool createDisplay = true)
+        public static async Task<Fixture> Connect(bool media, CancellationToken ct, bool createDisplay = true,
+            bool dynamicResolution = false)
         {
             var fixture = new Fixture { ct = ct };
-            await fixture.Start(media, createDisplay);
+            await fixture.Start(media, createDisplay, dynamicResolution);
             return fixture;
         }
 
-        private async Task Start(bool media, bool createDisplay)
+        private async Task Start(bool media, bool createDisplay, bool dynamicResolution)
         {
             listener.Start();
-            Session = new RfbSession(new("127.0.0.1", "fixture", ((IPEndPoint)listener.LocalEndpoint).Port, Media: media, CreateDisplay: createDisplay));
+            Session = new RfbSession(new("127.0.0.1", "fixture", ((IPEndPoint)listener.LocalEndpoint).Port,
+                Media: media, CreateDisplay: createDisplay, DynamicResolution: dynamicResolution));
             var connecting = Session.ConnectAsync(_ => ValueTask.FromResult<string?>("fixture"), ct);
             peer = await listener.AcceptTcpClientAsync(ct);
             stream = peer.GetStream();
@@ -78,11 +80,28 @@ public class MediaNegotiationTests
 
         public Task Media(byte[] payload) => Update(0x3f2, payload);
 
-        public async Task Layout()
+        public async Task Status(byte command)
         {
-            await Update(0x451, [0, 5, 0, 2, 0, 1, 0, 2, 0, 1]);
-            Assert.Equal(Messages.AutoUpdate(2, 1), await Next());
-            Assert.Equal(Messages.FrameRequest(2, 1), await Next());
+            await stream.WriteAsync(records.Encrypt([0x14, 0, 0, 4, 0, 1, 0, command]), ct);
+            await Session.ReadMessageAsync(ct);
+        }
+
+        public async Task<VideoAccessUnit> Picture(UdpClient mac, byte[] offer, uint source, IPEndPoint? destination = null)
+        {
+            var media = Session.Media!;
+            destination ??= media.LocalVideoEndPoint;
+            byte[] key = offer.AsSpan(0x80 + Wire.U16(offer, 0x0a) + 46, 46).ToArray();
+            await mac.SendAsync(SrtpSender.Protect(key, 6, 0, source,
+                [0x60, 1, 0, 8, 0, 3, 0x40, 1, 1, 0, 3, 0x42, 1, 1, 0, 3, 0x44, 1, 1], marker: false), destination, ct);
+            await mac.SendAsync(SrtpSender.Protect(key, 7, 0, source, [0x28, 1, 0, 8, 1], marker: true), destination, ct);
+            return await media.Video.ReadAsync(ct);
+        }
+
+        public async Task Layout(DisplayLayout? layout = null)
+        {
+            await Update(0x451, layout is null ? [0, 5, 0, 2, 0, 1, 0, 2, 0, 1] : DisplayLayoutTests.Payload(layout));
+            Assert.Equal(Messages.AutoUpdate(layout?.Width ?? 2, layout?.Height ?? 1), await Next());
+            Assert.Equal(Messages.FrameRequest(layout?.Width ?? 2, layout?.Height ?? 1), await Next());
         }
 
         public async Task Fallback()
@@ -522,6 +541,233 @@ public class MediaNegotiationTests
         else Assert.Null(session.Media);
     }
 
+    [Theory(Timeout = 10000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UserSessionChangeRestoresTheVirtualDisplayAndReceivesNewVideoAtTheSameSize(bool repeatAnnouncement)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct, dynamicResolution: true);
+        var session = fixture.Session;
+        var layout = DisplayLayoutTests.LayoutB;
+        var announcement = Announcement();
+        await fixture.Layout(layout);
+        await fixture.Media(announcement);
+        var first = await fixture.Next();
+        var media = session.Media!;
+        media.RequireInitialVideoCanvas();
+        await fixture.Media(Answer);
+        using var mac = new UdpClient(AddressFamily.InterNetwork);
+        var old = await fixture.Picture(mac, first, 20);
+        media.ConfirmVideoCanvas(old.Generation);
+
+        // The old agent stops sending video. TCP continues to deliver status messages.
+        await fixture.Status(0x0b);
+        await fixture.Status(0x04);
+        await fixture.AssertNoQueuedRequests();
+        await fixture.Status(0x11);
+        Assert.True(session.DisplayRequestPending);
+        // Restore the captured Retina screen, independent of the combined desktop and initial request.
+        Assert.Equal(Messages.DynamicDisplayConfiguration(new(3840, 2400, 1920, 1200)), await fixture.Next());
+        await fixture.Status(0x04);
+        if (repeatAnnouncement) await fixture.Media(announcement);
+        await fixture.Layout(layout);
+        Assert.False(session.DisplayRequestPending);
+        Assert.True(media.ReofferPending);
+        var second = await fixture.Next();
+        Assert.Equal(0x1c, second[0]);
+        await fixture.Media(Answer);
+        var next = await fixture.Picture(mac, second, 40);
+        Assert.Equal(old.Generation + 1, next.Generation);
+        Assert.Equal((3840, 2400), next.CanvasSize);
+        Assert.Same(media, session.Media);
+        await fixture.AssertNoQueuedRequests();
+    }
+
+    [Theory(Timeout = 5000)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    public async Task UserSessionChangePreservesRfbAndMainDisplayModes(bool video, bool createDisplay, bool stopped)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(video, ct, createDisplay);
+        await fixture.Layout();
+        if (video)
+        {
+            await fixture.Media(Announcement());
+            await fixture.Next();
+            await fixture.Media(Answer);
+            if (stopped)
+            {
+                fixture.Session.Media!.Stop("fixture");
+                await fixture.Fallback();
+            }
+        }
+        int changes = 0;
+        fixture.Session.UserSessionChanged += () => changes++;
+        await fixture.Status(0x11);
+        Assert.Equal(1, changes);
+        Assert.False(fixture.Session.DisplayRequestPending);
+        await fixture.AssertNoQueuedRequests();
+    }
+
+    [Theory(Timeout = 10000)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task UserSessionChangeAcceptsNewMediaPortsAndKeepsThemForRetries(bool layoutFirst, bool answerFirst)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        var session = fixture.Session;
+        await fixture.Layout();
+        await fixture.Media(Announcement());
+        var first = await fixture.Next();
+        await fixture.Media(Answer);
+        var old = session.Media!;
+        using var mac = new UdpClient(AddressFamily.InterNetwork);
+        await fixture.Picture(mac, first, 20);
+        await fixture.Status(0x11);
+        Assert.Equal(0x1d, (await fixture.Next())[0]);
+        await fixture.Status(4);
+        var replacement = Announcement();
+        var audio = new IPEndPoint(IPAddress.Loopback, Wire.U16(replacement, 8));
+        var video = new IPEndPoint(IPAddress.Loopback, Wire.U16(replacement, 14));
+        if (layoutFirst)
+        {
+            await fixture.Layout();
+            Assert.Equal(0x1c, (await fixture.Next())[0]);
+            await fixture.Media(answerFirst ? Answer : replacement);
+            await fixture.AssertNoQueuedRequests();
+            await fixture.Media(answerFirst ? replacement : Answer);
+        }
+        else
+        {
+            await fixture.Media(replacement);
+            await fixture.Layout();
+        }
+        Assert.True(old.IsDisposed);
+        var next = await fixture.Next();
+        Assert.Equal(0x1c, next[0]);
+        var current = session.Media!;
+        Assert.Equal(audio, current.LocalAudioEndPoint);
+        Assert.Equal(video, current.LocalVideoEndPoint);
+        await fixture.Media(Answer);
+        Assert.Equal((2, 1), (await fixture.Picture(mac, next, 40, video)).CanvasSize);
+        await fixture.AssertNoQueuedRequests();
+
+        current.Stop("fixture", MediaEndReason.ReceiveFailed);
+        await fixture.Fallback();
+        Assert.True(await session.RetryMediaAsync(ct));
+        Assert.Equal(audio, session.Media!.LocalAudioEndPoint);
+        Assert.Equal(video, session.Media.LocalVideoEndPoint);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task UserSessionChangeRestoresTheDisplayBeforeRetryingFailedVideo()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        var session = fixture.Session;
+        await fixture.Layout();
+        await fixture.Media(Announcement());
+        await fixture.Next();
+        await fixture.Media(Answer);
+        session.Media!.Stop("old agent closed its UDP port", MediaEndReason.ReceiveFailed);
+        await fixture.Fallback();
+
+        await fixture.Status(0x11);
+        Assert.True(session.DisplayRequestPending);
+        Assert.Equal(Messages.DisplayConfiguration(new Messages.Mode(2, 1, 2, 1)), await fixture.Next());
+        Assert.False(await session.RetryMediaAsync(ct));
+        await fixture.Layout();
+        Assert.True(await session.RetryMediaAsync(ct));
+        Assert.Equal(Messages.SetEncodings([0x3f2, .. Messages.Encodings]), await fixture.Next());
+        Assert.Equal(0x1c, (await fixture.Next())[0]);
+        var retry = session.Media!;
+        await fixture.Media(Answer);
+        var replacement = Announcement();
+        await fixture.Media(replacement);
+        Assert.True(retry.IsDisposed);
+        Assert.Equal(0x1c, (await fixture.Next())[0]);
+        Assert.Equal(Wire.U16(replacement, 14), session.Media!.LocalVideoEndPoint.Port);
+        await fixture.Media(Answer);
+        await fixture.AssertNoQueuedRequests();
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task UserSessionChangeDuringRetryRestoresCombinedModeAndReoffersAfterTheLateAnswer()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        var session = fixture.Session;
+        var layout = DisplayLayoutTests.LayoutB;
+        await fixture.Layout(layout);
+        await fixture.Media(Announcement());
+        await fixture.Next();
+        await fixture.Media(Answer);
+        session.Media!.Stop("fixture", MediaEndReason.ReceiveFailed);
+        Assert.Equal(Messages.SetEncodings(Messages.Encodings), await fixture.Next());
+        Assert.Equal(Messages.SetDisplay(false, 130), await fixture.Next());
+        Assert.Equal(Messages.AutoUpdate(layout.Width, layout.Height), await fixture.Next());
+        Assert.Equal(Messages.FrameRequest(layout.Width, layout.Height), await fixture.Next());
+        await fixture.Layout(layout with { Width = 3840, Height = 2400 });
+        Assert.True(session.DesktopLayout.SingleDisplaySelected);
+        Assert.True(await session.RetryMediaAsync(ct));
+        Assert.Equal(Messages.SetDisplay(true, 0), await fixture.Next());
+        Assert.Equal(Messages.SetEncodings([0x3f2, .. Messages.Encodings]), await fixture.Next());
+        Assert.Equal(0x1c, (await fixture.Next())[0]);
+
+        // Neither the selection nor the offer has been answered yet.
+        await fixture.Status(0x11);
+        Assert.True(session.DisplayRequestPending);
+        Assert.Equal(0x1d, (await fixture.Next())[0]);
+        Assert.Equal(Messages.SetDisplay(true, 0), await fixture.Next());
+        await fixture.Layout(layout);
+        await fixture.Layout(layout);
+        Assert.False(session.DesktopLayout.SingleDisplaySelected);
+        await fixture.AssertNoQueuedRequests();
+        await fixture.Media(Answer);
+        Assert.Equal(0x1c, (await fixture.Next())[0]);
+        await fixture.Media(Answer);
+        await fixture.AssertNoQueuedRequests();
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task UserSessionChangeReplaysAnOutstandingResizeWithoutWaitingForTheOldAgent()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct, dynamicResolution: true);
+        await fixture.Layout();
+        await fixture.Media(Announcement());
+        await fixture.Next();
+        await fixture.Media(Answer);
+        await fixture.Session.SetDisplaySizeAsync(4, 2, 2, 1, ct);
+        var requested = await fixture.Next();
+        await fixture.Status(0x11);
+        Assert.Equal(requested, await fixture.Next());
+        // Only the new agent replies, clamping the size to the previous geometry.
+        await fixture.Layout();
+        Assert.False(fixture.Session.DisplayRequestPending);
+        Assert.Equal(0x1c, (await fixture.Next())[0]);
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task ResizeSentBeforeTheInitialOfferDoesNotRestartNegotiationForAnUnchangedLayout()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        await fixture.Layout();
+        await fixture.Session.SetDisplaySizeAsync(2, 1, 2, 1, ct);
+        Assert.Equal(0x1d, (await fixture.Next())[0]);
+        await fixture.Media(Announcement());
+        Assert.Equal(0x1c, (await fixture.Next())[0]);
+        await fixture.Layout();
+        await fixture.Media(Answer);
+        await fixture.AssertNoQueuedRequests();
+    }
+
     [Theory(Timeout = 5000)]
     [InlineData(false)]
     [InlineData(true)]
@@ -761,15 +1007,7 @@ public class MediaNegotiationTests
         await fixture.AssertNoQueuedRequests();
         var media = fixture.Session.Media!;
         using var mac = new UdpClient(AddressFamily.InterNetwork);
-        async Task<VideoAccessUnit> Picture(uint source)
-        {
-            byte[] key = offer.AsSpan(0x80 + Wire.U16(offer, 0x0a) + 46, 46).ToArray();
-            await mac.SendAsync(SrtpSender.Protect(key, 6, 0, source,
-                [0x60, 1, 0, 8, 0, 3, 0x40, 1, 1, 0, 3, 0x42, 1, 1, 0, 3, 0x44, 1, 1], marker: false), media.LocalVideoEndPoint, ct);
-            await mac.SendAsync(SrtpSender.Protect(key, 7, 0, source, [0x28, 1, 0, 8, 1], marker: true), media.LocalVideoEndPoint, ct);
-            return await media.Video.ReadAsync(ct);
-        }
-        Assert.Equal((3412, 2132), (await Picture(20)).CanvasSize);
+        Assert.Equal((3412, 2132), (await fixture.Picture(mac, offer, 20)).CanvasSize);
         Wire.Put32(layout, 20 + 36, 0);
         Wire.Put32(layout, 20 + 56 + 36, 1);
         await Layout();
@@ -786,7 +1024,7 @@ public class MediaNegotiationTests
         offer = await fixture.Next();
         Assert.Equal(0x1c, offer[0]);
         await fixture.Media(Answer);
-        Assert.Equal((3200, 2132), (await Picture(40)).CanvasSize);
+        Assert.Equal((3200, 2132), (await fixture.Picture(mac, offer, 40)).CanvasSize);
         await fixture.AssertNoQueuedRequests();
         media.Stop("fixture", MediaEndReason.ReceiveFailed);
         Assert.Equal(Messages.SetEncodings(Messages.Encodings), await fixture.Next());

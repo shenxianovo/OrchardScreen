@@ -125,18 +125,22 @@ public class ClipboardTests
         return (session, stream);
     }
 
-    [Fact(Timeout = 5000)]
-    public async Task UserSessionChangeRaisesOnlyItsOwnEvent()
+    [Theory(Timeout = 5000)]
+    [InlineData("1400000400010011", 1)] // User session changed
+    [InlineData("140000040001000B", 0)] // Cursor hidden
+    [InlineData("140000040001000C", 0)] // Cursor visible
+    [InlineData("1400000400010004", 0)] // Heartbeat
+    public async Task UserSessionChangeRaisesOnlyItsOwnEvent(string packet, int expected)
     {
         var ct = TestContext.Current.CancellationToken;
-        var (session, stream) = await Start(peer => peer.Encrypt(Convert.FromHexString("140000040001000B")), ct);
+        var (session, stream) = await Start(peer => peer.Encrypt(Convert.FromHexString(packet)), ct);
         await using var _ = session;
         using var __ = stream;
         int sessionChanges = 0, boardChanges = 0;
         session.UserSessionChanged += () => sessionChanges++;
         session.ClipboardChanged += () => boardChanges++;
         await session.ReadMessageAsync(ct);
-        Assert.Equal(1, sessionChanges);
+        Assert.Equal(expected, sessionChanges);
         Assert.Equal(0, boardChanges);
     }
 

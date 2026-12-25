@@ -56,8 +56,7 @@ internal sealed class MediaRetryController : IAsyncDisposable
             if (media.State == MediaState.Active) activeSince ??= clock.GetTimestamp();
             if (media.State != MediaState.Failed) return;
             ended = true;
-            if (media.EndReason is not (MediaEndReason.RecoveryTimeout or MediaEndReason.FirstPictureTimeout
-                or MediaEndReason.NegotiationTimeout or MediaEndReason.ReceiveFailed)) return;
+            if (!media.IsTransientFailure) return;
             if (activeSince is long start && clock.GetElapsedTime(start) >= TimeSpan.FromSeconds(60)) step = 0;
             var delay = TimeSpan.FromSeconds(Delays[step]);
             step = Math.Min(step + 1, Delays.Length - 1);

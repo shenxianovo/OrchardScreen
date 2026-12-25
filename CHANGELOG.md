@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- Restart HEVC video on virtual displays when the Mac reports a user session change
+
 ## [0.4.3] - 2026-12-23
 
 ### Fixed

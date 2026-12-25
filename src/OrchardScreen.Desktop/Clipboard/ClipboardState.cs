@@ -211,7 +211,7 @@ internal sealed class ClipboardState(ILocalClipboard local, Func<PasteboardItem,
         var result = work.GetAwaiter().GetResult();
         if (result.Sent)
         {
-            // Keep the marker even after cmd=11, so the Mac's echo of this write is still recognized.
+            // Keep the marker across a user session change so the Mac's echo of this write is still recognized.
             ResetOrigin();
             if (!pushInvalidated) syncedSequence = pushingSequence;
             lastWrite = result.Marker;

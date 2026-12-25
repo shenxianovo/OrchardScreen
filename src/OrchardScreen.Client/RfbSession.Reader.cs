@@ -82,7 +82,12 @@ public sealed partial class RfbSession
         ushort command = Wire.U16(body, 2);
         MiscStatusReceived?.Invoke(command);
         if (command == 2) ClipboardChanged?.Invoke();
-        if (command == 11) UserSessionChanged?.Invoke();
+        // macOS 27.2.1: EncodeUserSessionChangedMessage ends in 00 11. 00 0b hides the cursor.
+        if (command == 0x11)
+        {
+            UserSessionChanged?.Invoke();
+            await RestoreVirtualDisplay(ct).ConfigureAwait(false);
+        }
     }
 
     private async Task Update(long arrived, CancellationToken ct)

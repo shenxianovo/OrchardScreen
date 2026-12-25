@@ -15,6 +15,33 @@ public sealed partial class RfbSession
     private Messages.Mode InitialMode => new(options.RenderWidth ?? options.LogicalWidth,
         options.RenderHeight ?? options.LogicalHeight, options.LogicalWidth, options.LogicalHeight);
 
+    private byte[] DisplayConfiguration(Messages.Mode mode) => options.DynamicResolution
+        ? Messages.DynamicDisplayConfiguration(mode, Probe.Rotations)
+        : Messages.DisplayConfiguration(mode);
+
+    // Screen Sharing reconfigures the virtual display on the new agent even at the same size.
+    // Its 0x451 reply then drives a fresh media offer through the normal resize path.
+    private ValueTask RestoreVirtualDisplay(CancellationToken ct)
+    {
+        lock (lifetime)
+        {
+            if (disposed || !options.CreateDisplay || media is not { } stream) return default;
+            // The old agent's UDP port can close before the switch notification reaches the reader.
+            if (stream.State is not (MediaState.Active or MediaState.Negotiating) && !stream.IsTransientFailure) return default;
+            var region = VideoRegion(DesktopLayout);
+            var configuration = layoutRequests.LastOrDefault(r => r.Configuration != null)?.Configuration
+                ?? DisplayConfiguration(new(region.Pixels.Width, region.Pixels.Height, region.LogicalWidth, region.LogicalHeight));
+            var selection = layoutRequests.LastOrDefault(r => r.Configuration == null);
+
+            // The old agent may never answer. Reissue the latest size and any outstanding display selection.
+            CancelLayoutRequests();
+            initialLayoutPending = false;
+            awaitingSwitchAnnouncement = true;
+            var resize = SendResize(configuration, ct, restoringSession: true);
+            return selection == null ? resize : SentBoth(resize, SetDisplay(selection.DisplayId, ct));
+        }
+    }
+
     /// <summary>Sends a dynamic display descriptor. LayoutChanged supplies the geometry accepted by the Mac.</summary>
     public async ValueTask SetDisplaySizeAsync(int renderWidth, int renderHeight, int logicalWidth, int logicalHeight,
         CancellationToken ct = default)
@@ -32,11 +59,7 @@ public sealed partial class RfbSession
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
                 settling = retrySettled?.Task;
-                if (settling == null)
-                {
-                    var reply = layoutRequests.AddLast(new LayoutRequest(ResizeTime: Stopwatch.GetTimestamp()));
-                    sending = SendLayoutRequest(reply, io.Send("SetDisplayConfiguration", message, ct));
-                }
+                if (settling == null) sending = SendResize(message, ct);
             }
             if (settling == null)
             {
@@ -48,12 +71,28 @@ public sealed partial class RfbSession
     }
 
     // 0x451 carries no request ID. Enqueue 0x0d and 0x1d under the same lock as their writes.
-    private sealed record LayoutRequest(long? ResizeTime = null, uint? DisplayId = null,
-        TaskCompletionSource<DisplayLayout>? Confirmation = null);
+    private sealed record LayoutRequest(byte[]? Configuration = null, bool RestoringSession = false, uint? DisplayId = null,
+        TaskCompletionSource<DisplayLayout>? Confirmation = null)
+    {
+        internal long? ResizeTime { get; } = Configuration is null ? null : Stopwatch.GetTimestamp();
+    }
     private readonly LinkedList<LayoutRequest> layoutRequests = [];
     private readonly Dictionary<uint, Rectangle> lastDisplayBounds = [];
     private bool probeCombined;
     private uint? selectedDisplayId; // Wire origin; DesktopLayout.SelectedDisplayId follows the server's reply.
+
+    private void CancelLayoutRequests()
+    {
+        foreach (var request in layoutRequests) request.Confirmation?.TrySetCanceled();
+        layoutRequests.Clear();
+    }
+
+    private ValueTask SendResize(byte[] configuration, CancellationToken ct, bool restoringSession = false)
+    {
+        var reply = layoutRequests.AddLast(new LayoutRequest(configuration, restoringSession));
+        return SendLayoutRequest(reply, io.Send("SetDisplayConfiguration", configuration, ct));
+    }
+
     private async ValueTask SendLayoutRequest(LinkedListNode<LayoutRequest> request, ValueTask write)
     {
         try { await write.ConfigureAwait(false); }
@@ -158,9 +197,10 @@ public sealed partial class RfbSession
         Report($"Display layout logical={layout.LogicalWidth}x{layout.LogicalHeight} framebuffer={layout.Width}x{layout.Height}" +
             string.Concat(layout.Displays.Select(display => $" [id={display.Id} global={display.GlobalBounds} scaled={display.ScaledBounds} flags=0x{display.Flags:x}]")));
         if (!adopted && reply?.Value is { ResizeTime: null }) reply = null;
-        bool requestedLayout = reply?.Value.ResizeTime.HasValue == true;
         await RearmFramebuffer(ct);
-        if (requestedLayout && media is { State: MediaState.Active })
+        // An offer still being negotiated during a switch belongs to the previous agent.
+        if (reply?.Value is { Configuration: not null } resize &&
+            (media is { State: MediaState.Active } || resize.RestoringSession && media is { State: MediaState.Negotiating }))
             reofferRequested = true;
         await ReofferIfChanged(ct);
         lock (lifetime)

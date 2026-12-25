@@ -63,6 +63,8 @@ public sealed class MediaSession : IDisposable
     public MediaState State => state;
     public bool ReofferPending => reofferPending;
     public MediaEndReason? EndReason { get { lock (lifecycle) return endReason; } }
+    internal bool IsTransientFailure => State == MediaState.Failed && EndReason is MediaEndReason.RecoveryTimeout
+        or MediaEndReason.FirstPictureTimeout or MediaEndReason.NegotiationTimeout or MediaEndReason.ReceiveFailed;
     public int VideoGeneration { get { lock (statsLock) return pictures.Generation; } }
     /// <summary>Raised on the control reader, a media receive thread, or the thread that calls Stop or Dispose.
     /// Disposing a live session also ends in Failed.</summary>
@@ -103,6 +105,7 @@ public sealed class MediaSession : IDisposable
     internal bool IsDisposed => disposed;
     internal IPEndPoint LocalVideoEndPoint => (IPEndPoint)videoSocket!.LocalEndPoint!;
     internal IPEndPoint LocalAudioEndPoint => audio.LocalEndPoint!;
+    internal (int Audio, int Video) Ports { get; }
     internal Action<ReadOnlySpan<byte>>? VideoPacketTap
     {
         get { lock (lifecycle) return videoPacketTap; }
@@ -135,6 +138,7 @@ public sealed class MediaSession : IDisposable
         this.pendingDisplayRequest = pendingDisplayRequest;
         try { videoSocket = BindUdp(new(LocalAudioEndPoint.Address, videoPort), VideoReceiveTimeoutMs); }
         catch { audio.CloseSocket(); throw; }
+        Ports = (LocalAudioEndPoint.Port, LocalVideoEndPoint.Port);
     }
 
     internal static Socket BindUdp(IPEndPoint endPoint, int receiveTimeoutMs)

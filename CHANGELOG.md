@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- Session metrics now distinguish old, duplicate and late HEVC packets and show how long it takes to display a fresh picture after a loss
+
 ### Fixed
 - Stop the Mac's HEVC stream while a virtual display uses framebuffer fallback, freeing bandwidth until video resumes
 

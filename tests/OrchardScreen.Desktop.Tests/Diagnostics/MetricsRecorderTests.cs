@@ -149,7 +149,7 @@ public class MetricsRecorderTests
         using var second = new MediaSession(System.Net.IPAddress.Loopback, 0, 0);
         var clock = new MetricsClock();
         MediaSnapshot snapshot = new(MediaState.Active, null, new() { AudioGapPackets = 2 },
-            new() { VideoRtpBytes = 125000, ReceivedPackets = 8, ExpectedPackets = 9 }, false);
+            new() { VideoRtpBytes = 125000, ReceivedPackets = 8, ExpectedPackets = 9, TooOldPackets = 1, LatePackets = 2 }, false);
         var next = new MediaSnapshot(MediaState.Negotiating, null, default, default, false);
         await using (var recorder = new MetricsRecorder(session, dir.Path, Assert.Fail, clock,
             mediaSnapshot: media => media == first ? snapshot : next))
@@ -164,7 +164,7 @@ public class MetricsRecorderTests
             clock.Advance(1000);
             recorder.WriteSample();
             next = new(MediaState.Active, null, new() { AudioGapPackets = 3 },
-                new() { VideoRtpBytes = 25000, ReceivedPackets = 4, ExpectedPackets = 6 }, false);
+                new() { VideoRtpBytes = 25000, ReceivedPackets = 4, ExpectedPackets = 6, TooOldPackets = 2, DuplicatePackets = 4, GapTimeouts = 3, WindowSkips = 5 }, false);
             clock.Advance(1000);
             recorder.WriteSample();
         }
@@ -174,7 +174,68 @@ public class MetricsRecorderTests
         Assert.Equal(155000, summary.Last.Video!.Totals!.RtpBytes);
         var report = MetricsFormatter.Format(summary);
         Assert.Contains("latest gaps 3/15", report);
+        Assert.Contains("3 too old, 4 duplicate, 2 late for playout, 3 reorder timeouts, 5 gaps past window", report);
         Assert.Contains("5 gap packets", report);
+    }
+
+    [Fact]
+    public async Task DecoderRecoveryIsTimedUntilTheReplacementSessionPresents()
+    {
+        using var dir = new MetricsDirectoryFixture();
+        await using var session = new RfbSession(new("host", "user", Media: true));
+        using var first = new MediaSession(System.Net.IPAddress.Loopback, 0, 0);
+        using var replacement = new MediaSession(System.Net.IPAddress.Loopback, 0, 0);
+        first.CreateOffer();
+        first.Answered(Stopwatch.GetTimestamp());
+        var region = session.DesktopLayout.FramebufferRegion;
+        var clock = new MetricsClock();
+        await using (var r = new MetricsRecorder(session, dir.Path, Assert.Fail, clock))
+        {
+            r.ObserveMedia(first);
+            r.RecordFramePresented(region.PixelSize, region, [], Stopwatch.GetTimestamp(), first);
+            first.RequestVideoRecovery(first.VideoGeneration);
+            r.ObserveMedia(replacement);
+            long now = Stopwatch.GetTimestamp();
+            r.RecordFramePresented(region.PixelSize, region, [], now, first, first.VideoGeneration);
+            clock.Advance(1000);
+            r.WriteSample();
+            r.RecordFramePresented(region.PixelSize, region, [], now + Tick(20), replacement);
+        }
+        var summary = dir.ReadOne();
+        Assert.Null(summary.Samples.First().Video?.Interval?.LossToPresentMaxMs);
+        Assert.True(summary.Last.Video?.Interval?.LossToPresentMaxMs >= 20);
+    }
+
+    [Fact]
+    public async Task LossDurationRequiresFreshPresentationAndCanEndOnRfb()
+    {
+        using var dir = new MetricsDirectoryFixture();
+        await using var session = new RfbSession(new("host", "user"));
+        var clock = new MetricsClock();
+        var region = session.DesktopLayout.FramebufferRegion;
+        await using (var r = new MetricsRecorder(session, dir.Path, Assert.Fail, clock))
+        {
+            r.RecordFramePresented(region.PixelSize, region, [Tick(10)], Tick(20));
+            r.RecordPictureLost(Tick(300), 1);
+            r.RecordFramePresented(region.PixelSize, region, [Tick(270)], Tick(320));
+            r.RecordFramePresented(region.PixelSize, region, [], Tick(380));
+            clock.Advance(1000);
+            r.WriteSample();
+            r.RecordPictureLost(Tick(1020), 2);
+            // The new IDR had already arrived when the gap expired. The prior generation cannot end the loss.
+            r.RecordFramePresented(region.PixelSize, region, [Tick(295)], Tick(1030), generation: 1);
+            r.RecordFramePresented(region.PixelSize, region, [Tick(290)], Tick(1050), generation: 2);
+            clock.Advance(1000);
+            r.WriteSample();
+            r.RecordPictureLost(Tick(2100), 3);
+            r.RecordFramePresented(null, region, [], Tick(2110), ready: false);
+            r.RecordFramePresented(null, region, [], Tick(2200));
+            clock.Advance(1000);
+            r.WriteSample();
+        }
+        var summary = dir.ReadOne();
+        Assert.Equal(new double?[] { null, 750, 100, null },
+            summary.Samples.Select(row => row.Video?.Interval?.LossToPresentMaxMs));
     }
 
     [Fact]

@@ -29,11 +29,12 @@ internal sealed record VideoMetrics(DecoderMetrics? Decoder = null, VideoInterva
     VideoTotals? Totals = null, VideoLink? Link = null);
 internal sealed record DecoderMetrics(string Backend, string? FallbackReason = null);
 internal sealed record VideoInterval(int DecodedStrips, int PresentedStrips, int? PresentedFrames = null,
-    double? Mbps = null, double? DecodeP95Ms = null, double? PresentP95Ms = null);
+    double? Mbps = null, double? DecodeP95Ms = null, double? PresentP95Ms = null, double? LossToPresentMaxMs = null);
 internal sealed record VideoTotals(long RtcpReceived, long RtcpSent, long PictureAcksSent, long AuthFailures,
     long QueueOverflows, int RecoveryAttempts, int CompletedRecoveries, long RefreshRequestsSent,
     long? RtpBytes = null, long? ReceivedPackets = null, long? ExpectedPackets = null, long? MissingPackets = null,
-    long? ReorderedPackets = null);
+    long? ReorderedPackets = null, long? TooOldPackets = null, long? DuplicatePackets = null,
+    long? LatePackets = null, long? GapTimeouts = null, long? WindowSkips = null);
 internal sealed record VideoLink(double? MaxJitterMs = null, int? ReportedRateKbps = null, double? ReportedQueueMs = null,
     double? LastPacketAgeMs = null, double? RateSampleAgeMs = null);
 

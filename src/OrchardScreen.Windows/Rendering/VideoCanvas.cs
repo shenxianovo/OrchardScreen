@@ -12,9 +12,9 @@ internal sealed class VideoCanvas : IDisposable
     private readonly ID3D11ShaderResourceView[] views = new ID3D11ShaderResourceView[3];
     private CudaPlaneUpload? cuda;
     private int width, height, stripHeight, missing;
-    private int generation;
     private bool[] covered = [];
 
+    internal int Generation { get; private init; }
     internal MediaSession? Media { get; private init; }
     public int Width => width;
     public int Height => height;
@@ -28,15 +28,14 @@ internal sealed class VideoCanvas : IDisposable
     public static bool Upload(FrameRenderer gpu, DecodedStripBatch batch, ref VideoCanvas? current,
         Action<string>? interopFailure = null, MediaSession? media = null)
     {
-        bool replace = current is null || current.generation != batch.Generation || current.Media != media;
-        var target = replace ? new VideoCanvas { Media = media } : current!;
+        bool replace = current is null || current.Generation != batch.Generation || current.Media != media;
+        var target = replace ? new VideoCanvas { Media = media, Generation = batch.Generation } : current!;
         try
         {
             if (replace)
             {
                 var first = batch.Pictures[0].Picture;
                 target.Resize(gpu, first.Width, batch.CanvasHeight, first.Height);
-                target.generation = batch.Generation;
             }
             if (!target.ApplyBatch(gpu, batch.Pictures, interopFailure) || !target.Complete) return false;
             if (replace)

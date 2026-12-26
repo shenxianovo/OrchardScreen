@@ -43,10 +43,9 @@ public sealed class MediaSession : IDisposable
     private uint localVideoSsrc;
     private SrtpReceiver? receiver;
     private SrtcpSender? feedback;
-    private ReceptionReports? reports;
-    private VideoRateFeedback? rateFeedback;
+    private readonly VideoPipeline pipeline;
     private SocketAddress? feedbackPeer;
-    private long rtcpReceived, rtcpSent, pictureAcksSent, refreshRequestsSent;
+    private long rtcpSent, pictureAcksSent, refreshRequestsSent;
     private int? reportedRateKbps;
     private double? reportedQueueMs;
     private long? lastRateSampleTimestamp;
@@ -58,7 +57,6 @@ public sealed class MediaSession : IDisposable
     private readonly TaskCompletionSource? retryStartup;
     internal Task? RetryStartup => retryStartup?.Task;
     private readonly TimeSpan initialAnswerTimeout;
-    private long videoPackets, authFailures;
 
     public MediaState State => state;
     public bool ReofferPending => reofferPending;
@@ -71,6 +69,13 @@ public sealed class MediaSession : IDisposable
     public event Action<MediaState>? StateChanged;
     /// <summary>Raised on the receive thread when the incoming stream needs a new decoding reference.</summary>
     public event Action? PictureLost;
+
+    // Synchronous metrics only, under statsLock. Do not call back into the session.
+    internal event Action<int, long> ReferenceLost
+    {
+        add => pictures.ReferenceLost += value;
+        remove => pictures.ReferenceLost -= value;
+    }
     /// <summary>Complete pictures in decoding order for one consumer. If its 64-picture queue fills,
     /// the receiver discards the backlog and restarts on a new generation's base-strip IDR.</summary>
     public ChannelReader<VideoAccessUnit> Video => video.Reader;
@@ -82,12 +87,20 @@ public sealed class MediaSession : IDisposable
         {
             lock (statsLock)
             {
-                var totals = reports?.Totals() ?? default;
-                var transport = new MediaTransportStats(reports?.ReceivedBytes ?? 0, totals.Received, totals.Expected,
-                    reports?.ReorderedPackets ?? 0, totals.MaxJitterMs, reports?.LastPacketTimestamp, rtcpReceived,
+                var reports = pipeline.Reports;
+                var totals = reports.Totals();
+                var transport = new MediaTransportStats(reports.ReceivedBytes, totals.Received, totals.Expected,
+                    reports.ReorderedPackets, totals.MaxJitterMs, reports.LastPacketTimestamp, pipeline.RtcpReceived,
                     rtcpSent, pictureAcksSent, reportedRateKbps, reportedQueueMs, lastRateSampleTimestamp,
-                    pictures.RecoveryAttempts, pictures.CompletedRecoveries, refreshRequestsSent);
-                var stats = new MediaStats(videoPackets, audio.PacketCount, authFailures, pictures.AccessUnits,
+                    pictures.RecoveryAttempts, pictures.CompletedRecoveries, refreshRequestsSent)
+                {
+                    TooOldPackets = reports.TooOldPackets,
+                    DuplicatePackets = reports.DuplicatePackets,
+                    LatePackets = pictures.LatePackets,
+                    WindowSkips = pictures.WindowSkips,
+                    GapTimeouts = pictures.GapTimeouts
+                };
+                var stats = new MediaStats(pipeline.VideoPackets, audio.PacketCount, pipeline.AuthFailures, pictures.AccessUnits,
                     pictures.Assembler.Incomplete, pictures.Depacketizer.Abandoned, pictures.Depacketizer.Orphans,
                     pictures.Depacketizer.Malformed, pictures.Order.Skipped, pictures.Order.Late, pictures.Overflows)
                 {
@@ -115,6 +128,7 @@ public sealed class MediaSession : IDisposable
     private MediaSession(Socket? audioSocket, bool retry = false)
     {
         pictures = new(retry);
+        pipeline = new(pictures, statsLock, video);
         initialAnswerTimeout = retry ? TimeSpan.FromSeconds(3) : AnswerTimeout;
         if (retry) retryStartup = new(TaskCreationOptions.RunContinuationsAsynchronously);
         audio = new(audioSocket, lifecycle, statsLock, () => !disposed && state == MediaState.Active);
@@ -238,10 +252,7 @@ public sealed class MediaSession : IDisposable
             bool initial = state == MediaState.Negotiating;
             lock (statsLock)
             {
-                if (reports is null) reports = new(localVideoSsrc, "orchardscreen", VideoRateFeedback.ClockRate);
-                else reports.StartStream(localVideoSsrc);
-                rateFeedback = new(localVideoSsrc);
-                pictures.Answered(timestamp, videoBaseSsrc);
+                pipeline.Answered(timestamp, localVideoSsrc, videoBaseSsrc);
                 reofferPending = false;
                 state = MediaState.Active;
             }
@@ -310,7 +321,7 @@ public sealed class MediaSession : IDisposable
     {
         var buffer = new byte[65536];
         var from = new SocketAddress(videoSocket!.AddressFamily);
-        long reported = Stopwatch.GetTimestamp(), rateReported = reported;
+        pipeline.StartReporting(Stopwatch.GetTimestamp());
         bool pollBeforeReceive = true;
         while (!disposed && state is MediaState.Negotiating or MediaState.Active)
         {
@@ -330,69 +341,24 @@ public sealed class MediaSession : IDisposable
             lock (lifecycle)
             {
                 if (reofferPending || disposed || state != MediaState.Active) continue;
-                ReadOnlyMemory<byte> plain = default;
-                ulong index = 0;
-                bool rejected = false;
-                bool rtcp = size >= 2 && buffer[1] is >= 200 and <= 207;
-                bool retired = size >= (rtcp ? 8 : 12) && !pictures.AcceptsSource(Wire.U32(buffer, rtcp ? 4 : 8));
-                if (size >= 0 && !retired)
+                // A bare null in this conditional converts through byte[] to an empty Memory<byte>.
+                var packet = size < 0 ? (Memory<byte>?)null : buffer.AsMemory(0, size);
+                var step = pipeline.Receive(receiver!, packet, now, feedbackPeer is not null, videoPacketTap);
+                result = step.Picture;
+                pollBeforeReceive = step.PollBeforeReceive;
+                // The Mac multiplexes RTCP on its video port. Keep a copy as ReceiveFrom reuses from.
+                if (step.AcceptPeer && !from.Equals(feedbackPeer))
                 {
-                    var packet = buffer.AsMemory(0, size);
-                    if (rtcp)
-                    {
-                        var control = receiver!.UnprotectRtcp(packet.Span);
-                        rejected = control is null;
-                        if (control is not null) reports!.Compound(control, now);
-                    }
-                    else
-                    {
-                        plain = receiver!.UnprotectRtp(packet, out bool authenticated, out index);
-                        rejected = !authenticated;
-                        if (!plain.IsEmpty) videoPacketTap?.Invoke(plain.Span);
-                    }
-                    // The Mac's video port takes its RTCP (rtcp-mux, §10.4).
-                    if (!rejected && !from.Equals(feedbackPeer))
-                    {
-                        var peer = new SocketAddress(from.Family, from.Size);
-                        from.Buffer.CopyTo(peer.Buffer);
-                        feedbackPeer = peer;
-                    }
+                    var peer = new SocketAddress(from.Family, from.Size);
+                    from.Buffer.CopyTo(peer.Buffer);
+                    feedbackPeer = peer;
                 }
-                // Read contiguous fragments directly. A marker closes a strip and can be followed
-                // by a static screen; poll at that boundary so idle timer ticks need no exceptions.
-                pollBeforeReceive = plain.IsEmpty || (plain.Span[1] & 0x80) != 0;
-                lock (statsLock)
-                {
-                    ReadOnlyMemory<byte> hevc = default;
-                    if (size >= 0) videoPackets++;
-                    if (rtcp && !retired && !rejected) rtcpReceived++;
-                    if (rejected) authFailures++;
-                    if (!plain.IsEmpty)
-                    {
-                        var rtp = plain.Span;
-                        uint source = Wire.U32(rtp, 8), timestamp = Wire.U32(rtp, 4);
-                        reports!.Packet(source, index, timestamp, now, size);
-                        if ((rtp[1] & 0x7f) == 100)
-                        {
-                            rateFeedback!.Packet(source, timestamp, index, now, size, (rtp[1] & 0x80) != 0);
-                            hevc = plain;
-                        }
-                    }
-                    result = pictures.Receive(hevc, index, now, video);
-                    if (retryStartup is { Task.IsCompleted: false } && !pictures.RetryStartupPending)
-                        retryStartup.TrySetResult();
-                }
-                if (result.RequestRefresh) SendFeedback(VideoRefreshRequest.Build(reports!.Ssrc), refresh: result);
-                if (feedbackPeer is not null && now - reported >= Stopwatch.Frequency)
-                {
-                    reported = now;
-                    SendFeedback(reports!.Build(now));
-                }
-                if (now - rateReported >= Stopwatch.Frequency / 20)
-                {
-                    rateReported = now;
-                    if (rateFeedback!.Build(now) is { } rate) SendFeedback(rate, rate: rateFeedback);
-                }
+                if (retryStartup is { Task.IsCompleted: false })
+                    lock (statsLock)
+                        if (!pictures.RetryStartupPending) retryStartup.TrySetResult();
+                if (result.RequestRefresh) SendFeedback(VideoRefreshRequest.Build(pipeline.Reports.Ssrc), refresh: result);
+                if (step.ReceiverReport is { } report) SendFeedback(report);
+                if (step.RateReport is { } rate) SendFeedback(rate, rate: pipeline.Rate);
             }
             if (result.PictureLost) PictureLost?.Invoke();
             if (result.EndReason == MediaEndReason.RecoveryTimeout)
@@ -439,10 +405,10 @@ public sealed class MediaSession : IDisposable
     /// before presentation. The four strips share an RTP timestamp and have distinct DONs.</summary>
     public void AcknowledgePicture(VideoAccessUnit unit)
     {
-        if (reports is null || state != MediaState.Active) return;
+        if (state != MediaState.Active) return;
         Span<byte> ack = stackalloc byte[16];
         Wire.Put32(ack, 0, 0x80cc0003); // RTCP APP, 16 bytes.
-        Wire.Put32(ack, 4, reports.Ssrc);
+        Wire.Put32(ack, 4, pipeline.Reports.Ssrc);
         Wire.Put32(ack, 8, 5);
         Wire.Put32(ack, 12, unit.Don);
         SendFeedback(ack, pictureGeneration: unit.Generation);

@@ -12,6 +12,8 @@ internal sealed class ReceptionReports(uint ssrc, string cname, int clockRate)
     private readonly byte[] name = System.Text.Encoding.UTF8.GetBytes(cname);
     private long priorReceived, priorExpected;
     internal long ReceivedBytes { get; private set; }
+    internal long TooOldPackets { get; private set; }
+    internal long DuplicatePackets { get; private set; }
     internal long ReorderedPackets { get; private set; }
     internal long? LastPacketTimestamp { get; private set; }
 
@@ -28,6 +30,14 @@ internal sealed class ReceptionReports(uint ssrc, string cname, int clockRate)
     }
 
     internal uint Ssrc { get; private set; } = ssrc;
+
+    // Only authenticated, filtered datagrams. Outside the window we cannot tell if a packet was a duplicate.
+    internal void Filtered(uint source, ulong index)
+    {
+        if (!sources.TryGetValue(source, out var state) || index > state.Highest) return;
+        if (state.Highest - index >= RtpPacketOrder.ReplayWindow) TooOldPackets++;
+        else DuplicatePackets++;
+    }
 
     internal void StartStream(uint sender)
     {

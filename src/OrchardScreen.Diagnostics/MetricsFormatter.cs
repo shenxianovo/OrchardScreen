@@ -47,10 +47,14 @@ internal static class MetricsFormatter
         {
             if (v.ExpectedPackets > 0)
                 Line($"  HEVC SRTP: peak {rows.Max(s => s.Video?.Interval?.Mbps):F2} Mbit/s, latest gaps {v.MissingPackets}/{v.ExpectedPackets} ({100.0 * v.MissingPackets / v.ExpectedPackets:F3}%), reordered {v.ReorderedPackets}");
+            if (v.TooOldPackets.HasValue)
+                Line($"  HEVC received packets: {v.TooOldPackets} too old, {v.DuplicatePackets} duplicate, {v.LatePackets} late for playout, {v.GapTimeouts} reorder timeouts, {v.WindowSkips} gaps past window");
             if (v.RecoveryAttempts + v.RefreshRequestsSent + v.QueueOverflows > 0)
                 Line($"  HEVC recovery: {v.CompletedRecoveries}/{v.RecoveryAttempts} completed, {v.RefreshRequestsSent} keyframe requests sent, {v.QueueOverflows} queue overflows");
             if (v.AuthFailures > 0) Line($"  Video auth failures: {v.AuthFailures}");
         }
+        if (rows.Max(s => s.Video?.Interval?.LossToPresentMaxMs) is double pause)
+            Line($"  Longest confirmed HEVC loss to fresh presentation {pause:F2} ms");
         if (rows.Max(s => s.Video?.Link?.MaxJitterMs) is double jitter) Line($"  Max jitter {jitter:F2} ms");
         if (rows.Where(s => s.Final != true).Max(MetricsSummary.Fps) is double fps)
             Line($"  Peak HEVC presentation rate {fps:F2} frames/s across complete intervals");

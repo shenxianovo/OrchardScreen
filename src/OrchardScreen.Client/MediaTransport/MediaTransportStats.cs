@@ -11,6 +11,11 @@ public readonly record struct MediaTransportStats(
     int? ReportedRateKbps, double? ReportedQueueMs, long? LastRateSampleTimestamp,
     int RecoveryAttempts = 0, int CompletedRecoveries = 0, long RefreshRequestsSent = 0)
 {
+    public long TooOldPackets { get; init; }
+    public long DuplicatePackets { get; init; }
+    public long LatePackets { get; init; }
+    public long WindowSkips { get; init; }
+    public long GapTimeouts { get; init; }
     public long MissingPackets => ExpectedPackets - ReceivedPackets;
 }
 

@@ -72,3 +72,23 @@ the views. Frames move directly from the session and decoder to the renderer.
 codec samples live in `tests/Fixtures/Media`. The Windows suite runs separately
 with the Windows App SDK. CI also publishes NativeAOT packages to check linking,
 embedded translations and license notices.
+
+### Video under network impairment
+
+When the missing fragment arrives 9.9 ms after a gap opens, the receiver can
+still assemble the picture. At 10 ms, the packet can close the reception gap
+even though playout has moved on. If 64 later packets from the same strip pass
+it first, the old packet is filtered and the gap remains.
+
+[MediaSession](../src/OrchardScreen.Client/MediaTransport/MediaSession.cs) owns
+UDP, stream lifetime and feedback sends. [VideoPipeline](../src/OrchardScreen.Client/MediaTransport/VideoPipeline.cs)
+processes one datagram or idle tick at a supplied timestamp and returns the
+picture state and feedback due. [VideoTestLink](../tests/OrchardScreen.Client.Tests/VideoTestLink.cs)
+drives that same path with synthetic packets, a virtual clock, a bounded queue,
+seeded jitter and scripted keyframe responses. Use sequence gaps for loss,
+repeat a packet for duplication or set its delay to specify arrival order.
+
+Run the scenarios without sockets or wall-clock waits with
+`dotnet test --project tests/OrchardScreen.Client.Tests --filter-class '*VideoPipelineTests'`.
+The scenarios exercise receiver behavior. Measuring the Mac encoder's response,
+the actual network and displayed quality still requires live sessions.

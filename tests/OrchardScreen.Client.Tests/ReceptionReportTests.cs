@@ -59,6 +59,24 @@ public class ReceptionReportTests
     }
 
     [Fact]
+    public void FilteredPacketsRemainSeparateFromAcceptedLatePacketsAcrossStreams()
+    {
+        var reports = new ReceptionReports(7, "orchardscreen", VideoRateFeedback.ClockRate);
+        reports.Packet(10, 100, 1, 1, 100);
+        reports.Packet(11, 102, 1, 1, 100);
+        reports.Packet(10, 165, 1, 2, 100);
+        reports.Filtered(10, 101);
+        reports.Filtered(11, 102);
+        reports.Packet(10, 164, 1, 3, 100);
+        Assert.Equal(1, reports.ReorderedPackets);
+        Assert.Equal(4, reports.Totals().Received);
+        Assert.Equal(67, reports.Totals().Expected);
+        reports.StartStream(8);
+        Assert.Equal(1, reports.TooOldPackets);
+        Assert.Equal(1, reports.DuplicatePackets);
+    }
+
+    [Fact]
     public void TransportTotalsTrackIndependentSequenceRangesAndLatePacketsAcrossRollover()
     {
         var reports = new ReceptionReports(7, "orchardscreen", VideoRateFeedback.ClockRate);

@@ -11,11 +11,14 @@ internal readonly record struct OrderedRtpPacket(ReadOnlyMemory<byte> Data, long
 /// Contiguous packets pass immediately. Only packets following a gap incur a wait.</summary>
 internal sealed class RtpPacketOrder
 {
-    private const int ReplayWindow = 64, MaxSources = 16;
+    internal const int ReplayWindow = 64;
+    private const int MaxSources = 16;
     internal static readonly long WaitTicks = Stopwatch.Frequency / 100;
     private readonly Dictionary<uint, Source> sources = [];
     private long nextDeadline = long.MaxValue;
 
+    internal long WindowSkips { get; private set; }
+    internal long GapTimeouts { get; private set; }
     internal long LatePackets { get; private set; }
 
     private sealed class Source(ulong first)
@@ -59,7 +62,10 @@ internal sealed class RtpPacketOrder
         nextDeadline = Math.Min(nextDeadline, arrived + WaitTicks);
         // Once the missing index falls outside SRTP's replay window it cannot be accepted.
         while (source.Waiting.Count > 0 && index >= source.Next + ReplayWindow)
+        {
+            WindowSkips++;
             Drain(source, output, gapBefore: true);
+        }
         return index >= source.Next ? source.Next : null;
     }
 
@@ -78,6 +84,7 @@ internal sealed class RtpPacketOrder
                     nextDeadline = Math.Min(nextDeadline, expires);
                     break;
                 }
+                GapTimeouts++;
                 Drain(source, output, gapBefore: true);
             }
         }

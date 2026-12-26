@@ -484,7 +484,8 @@ internal sealed class RenderLoop : IDisposable
             owner.PublishView(view, presentedCanvas?.Media, takesInput: step.Stage == TransitionStage.None);
             if (step.Stage != TransitionStage.Hold)
             {
-                owner.metrics?.RecordFramePresented(videoSize, region, stripArrivals, startPresent);
+                owner.metrics?.RecordFramePresented(videoSize, region, stripArrivals, startPresent,
+                    presentedCanvas?.Media, presentedCanvas?.Generation ?? 0, ready);
                 if (presentedCanvas is not null) Array.Clear(stripArrivals);
             }
             hasPermit = false;

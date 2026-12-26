@@ -37,11 +37,16 @@ internal sealed class HevcVideoReceiver(bool retry = false)
     internal bool RetryStartupPending { get; private set; } = retry;
 
     internal int Generation { get; private set; }
+    // Record the new generation before a buffered IDR can be published on this same receive.
+    internal event Action<int, long>? ReferenceLost;
     internal bool AwaitingNewStream => awaitingNewStream;
     internal int RecoveryAttempts { get; private set; }
     internal int CompletedRecoveries { get; private set; }
     internal long? RecoveryStarted { get; private set; }
     internal long AccessUnits { get; private set; }
+    internal long LatePackets => packets.LatePackets;
+    internal long WindowSkips => packets.WindowSkips;
+    internal long GapTimeouts => packets.GapTimeouts;
     internal long Overflows { get; private set; }
 
     internal void Answered(long timestamp, uint? baseSsrc = null)
@@ -101,7 +106,11 @@ internal sealed class HevcVideoReceiver(bool retry = false)
 
     private void ResetDecoder(long now)
     {
-        if (!waitingForIdr) Generation++;
+        if (!waitingForIdr)
+        {
+            Generation++;
+            ReferenceLost?.Invoke(Generation, now);
+        }
         StartRecoveryDeadline(now);
         waitingForIdr = true;
         restartDon = null;

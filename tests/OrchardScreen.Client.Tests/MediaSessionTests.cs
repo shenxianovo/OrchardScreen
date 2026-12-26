@@ -152,6 +152,8 @@ public class MediaSessionTests
         media.Dispose();
         media.AcknowledgePicture(second);
         var stats = media.Snapshot.Transport;
+        Assert.Equal(5, media.Snapshot.Stats.VideoPackets); // Idle polls between reports are not datagrams.
+        Assert.Equal(0, media.Snapshot.Stats.AuthFailures);
         Assert.Equal(2, stats.PictureAcksSent);
         Assert.True(stats.RtcpSent >= 5);
         Assert.Equal(lastRate, stats.ReportedRateKbps);
@@ -205,6 +207,8 @@ public class MediaSessionTests
         await media.Video.Completion.WaitAsync(ct);
         Assert.Equal(new MediaStats(7, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0), media.Snapshot.Stats);
         var stats = media.Snapshot.Transport;
+        Assert.Equal(1, stats.DuplicatePackets);
+        Assert.Equal(0, stats.TooOldPackets);
         Assert.Equal(4, stats.ReceivedPackets);
         Assert.Equal(4, stats.ExpectedPackets);
         Assert.Equal(0, stats.MissingPackets);

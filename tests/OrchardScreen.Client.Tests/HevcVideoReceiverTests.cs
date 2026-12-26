@@ -128,8 +128,15 @@ public class HevcVideoReceiverTests
         Send(1, 20, Start);
         Assert.Equal([1], ReadDons(0));
         Send(3, 20, Start + 1);
+        var losses = new List<(int, long)>();
+        receiver.ReferenceLost += (generation, at) =>
+        {
+            Assert.False(output.Reader.TryPeek(out _));
+            losses.Add((generation, at));
+        };
         if (idle) receiver.Receive(default, 0, AfterTimeout, output);
         Send(4, 1, AfterTimeout + 1);
+        Assert.Equal([(1, idle ? AfterTimeout : AfterTimeout + 1)], losses);
         Assert.Equal([3, 4], ReadDons(1));
     }
 
@@ -180,8 +187,11 @@ public class HevcVideoReceiverTests
     {
         Send(1, 20, Start);
         Assert.Equal([1], ReadDons(0));
+        var losses = new List<(int, long)>();
+        receiver.ReferenceLost += (generation, at) => losses.Add((generation, at));
         receiver.RequestRecovery(0, Start);
         receiver.RequestRecovery(0, Start + Stopwatch.Frequency);
+        Assert.Equal([(1, Start)], losses);
         if (receivesIdr)
         {
             Send(2, 20, Start + Stopwatch.Frequency);

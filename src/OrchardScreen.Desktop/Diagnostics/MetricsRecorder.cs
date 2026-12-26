@@ -28,6 +28,9 @@ internal sealed class MetricsRecorder : IMediaMetrics, IAsyncDisposable
     private MetricSize? canvas, presentedInput;
     private DecoderMetrics? decoder;
     private long? decodeFailures;
+    private long? pictureLostAt;
+    private int recoveryGeneration;
+    private Action<int, long>? onLoss;
     private Func<AudioPlaybackSnapshot?>? samplePlayback;
     private Interval interval = new();
     private ConnectionState? frozen;
@@ -43,6 +46,7 @@ internal sealed class MetricsRecorder : IMediaMetrics, IAsyncDisposable
         internal readonly Samples Decoded = new(), Presented = new(), Requested = new(), Reorder = new(), ToQueue = new();
         internal long RfbBytes;
         internal int Painted, Frames;
+        internal double? LossToPresentMaxMs;
         internal WheelCounts Mouse, Touchpad;
     }
 
@@ -135,7 +139,20 @@ internal sealed class MetricsRecorder : IMediaMetrics, IAsyncDisposable
         lock (recording) interval.Decoded.Add(Ms(arrived, completed));
     }
 
-    public void RecordFramePresented((int Width, int Height)? hevcCanvas, PresentationRegion region, ReadOnlySpan<long> stripArrivals, long submitted)
+    // Start on a confirmed broken reference. A static desktop alone is not evidence of a freeze.
+    internal void RecordPictureLost(long timestamp, int generation, MediaSession? source = null)
+    {
+        lock (recording)
+        {
+            if (closing is not null || (source is not null && currentMedia != source)) return;
+            if (!pictureLostAt.HasValue && path != PresentationPath.Hevc) return;
+            pictureLostAt ??= timestamp;
+            recoveryGeneration = generation;
+        }
+    }
+
+    public void RecordFramePresented((int Width, int Height)? hevcCanvas, PresentationRegion region, ReadOnlySpan<long> stripArrivals,
+        long submitted, MediaSession? source = null, int generation = 0, bool ready = true)
     {
         if (failed) return;
         lock (recording)
@@ -143,6 +160,12 @@ internal sealed class MetricsRecorder : IMediaMetrics, IAsyncDisposable
             path = hevcCanvas.HasValue ? PresentationPath.Hevc : PresentationPath.Rfb;
             if (presentedInput?.Width != region.LogicalWidth || presentedInput.Height != region.LogicalHeight)
                 presentedInput = new(region.LogicalWidth, region.LogicalHeight);
+            if (pictureLostAt is long loss && submitted >= loss && ready &&
+                (!hevcCanvas.HasValue || source == currentMedia && generation >= recoveryGeneration))
+            {
+                interval.LossToPresentMaxMs = Math.Max(interval.LossToPresentMaxMs ?? 0, Ms(loss, submitted));
+                pictureLostAt = null;
+            }
             if (hevcCanvas is not { } size) return;
             if (canvas?.Width != size.Width || canvas.Height != size.Height) canvas = new(size.Width, size.Height);
             int before = interval.Presented.Count;
@@ -164,8 +187,17 @@ internal sealed class MetricsRecorder : IMediaMetrics, IAsyncDisposable
         lock (sampling)
         {
             if (currentMedia == media) return;
-            if (currentMedia is not null) retired = ConnectionMedia();
-            currentMedia = media;
+            var previousMedia = currentMedia is null ? null : ConnectionMedia();
+            lock (recording)
+            {
+                if (closing is not null) return;
+                if (currentMedia is not null) currentMedia.ReferenceLost -= onLoss;
+                retired = previousMedia;
+                currentMedia = media;
+                recoveryGeneration = 0;
+                onLoss = (generation, at) => RecordPictureLost(at, generation, media);
+                media.ReferenceLost += onLoss;
+            }
         }
     }
 
@@ -187,6 +219,11 @@ internal sealed class MetricsRecorder : IMediaMetrics, IAsyncDisposable
                 ReceivedPackets = r.ReceivedPackets + t.ReceivedPackets,
                 ExpectedPackets = r.ExpectedPackets + t.ExpectedPackets,
                 ReorderedPackets = r.ReorderedPackets + t.ReorderedPackets,
+                TooOldPackets = r.TooOldPackets + t.TooOldPackets,
+                DuplicatePackets = r.DuplicatePackets + t.DuplicatePackets,
+                LatePackets = r.LatePackets + t.LatePackets,
+                WindowSkips = r.WindowSkips + t.WindowSkips,
+                GapTimeouts = r.GapTimeouts + t.GapTimeouts,
                 RtcpReceived = r.RtcpReceived + t.RtcpReceived,
                 RtcpSent = r.RtcpSent + t.RtcpSent,
                 PictureAcksSent = r.PictureAcksSent + t.PictureAcksSent,
@@ -294,7 +331,7 @@ internal sealed class MetricsRecorder : IMediaMetrics, IAsyncDisposable
         VideoTotals? totals = traffic ? new(t.RtcpReceived, t.RtcpSent, t.PictureAcksSent, stats.AuthFailures,
             stats.Overflows, t.RecoveryAttempts, t.CompletedRecoveries, t.RefreshRequestsSent, rtp ? t.VideoRtpBytes : null,
             rtp ? t.ReceivedPackets : null, rtp ? t.ExpectedPackets : null, rtp ? t.MissingPackets : null,
-            rtp ? t.ReorderedPackets : null) : null;
+            rtp ? t.ReorderedPackets : null, t.TooOldPackets, t.DuplicatePackets, t.LatePackets, t.GapTimeouts, t.WindowSkips) : null;
         // Packet timestamps always come from Stopwatch, including with a test clock.
         double? Age(long? stamp) => stamp.HasValue ? Round(Math.Max(0, Ms(stamp.Value, read))) : null;
         VideoLink? link = new(Round(t.MaxJitterMs), t.ReportedRateKbps, Round(t.ReportedQueueMs),
@@ -304,8 +341,9 @@ internal sealed class MetricsRecorder : IMediaMetrics, IAsyncDisposable
             ? Mbps(t.VideoRtpBytes - previousBytes, ms) : null;
         previousBytes = t.VideoRtpBytes;
         int? frames = taken.Frames > 0 || path == PresentationPath.Hevc ? taken.Frames : null;
-        VideoInterval? data = mbps.HasValue || frames.HasValue || taken.Decoded.Count > 0
-            ? new(taken.Decoded.Count, taken.Presented.Count, frames, mbps, P95(taken.Decoded), P95(taken.Presented)) : null;
+        VideoInterval? data = mbps.HasValue || frames.HasValue || taken.Decoded.Count > 0 || taken.LossToPresentMaxMs.HasValue
+            ? new(taken.Decoded.Count, taken.Presented.Count, frames, mbps, P95(taken.Decoded), P95(taken.Presented),
+                Round(taken.LossToPresentMaxMs)) : null;
         return backend is null && data is null && totals is null && link is null ? null : new(backend, data, totals, link);
     }
 
@@ -333,6 +371,7 @@ internal sealed class MetricsRecorder : IMediaMetrics, IAsyncDisposable
     {
         session.UpdateMeasured -= RecordRfbUpdate;
         session.MediaStarted -= ObserveMedia;
+        if (currentMedia is { } last) last.ReferenceLost -= onLoss;
         timer.Dispose();
         await loop.ConfigureAwait(false);
         await Task.Run(() =>

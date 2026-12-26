@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-26
+
 ### Added
 - Session metrics now distinguish old, duplicate and late HEVC packets and show how long it takes to display a fresh picture after a loss
 

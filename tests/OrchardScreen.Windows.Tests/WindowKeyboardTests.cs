@@ -28,6 +28,23 @@ public class WindowKeyboardTests
         finally { DestroyWindow(hwnd); }
     }
 
+    [Theory]
+    [InlineData(0xa0, 0x2a, 0x00, PhysicalKeys.LShift)]
+    [InlineData(0xa1, 0x36, 0x01, PhysicalKeys.RShift)] // Windows flags Right Shift as extended.
+    [InlineData(0xa1, 0x36, 0x81, PhysicalKeys.RShift)]
+    [InlineData(0xa2, 0x1d, 0x00, PhysicalKeys.LCtrl)]
+    [InlineData(0xa3, 0x1d, 0x01, PhysicalKeys.RCtrl)]
+    [InlineData(0xa5, 0x38, 0x21, PhysicalKeys.RAlt)]
+    [InlineData(0x13, 0x45, 0x00, 0x145)] // Pause
+    [InlineData(0x90, 0x45, 0x01, 0x45)] // NumLock
+    public void HookEventsMapToPhysicalKeysSentToTheMac(uint virtualKey, uint scan, uint flags, int expected)
+    {
+        int code = WindowKeyboard.PhysicalCode(virtualKey, scan, flags);
+        Assert.Equal(expected, code);
+        Assert.Equal(KeyDestination.Remote, new WindowsKeyRouting().Route(code, (flags & 0x80) == 0,
+            altDown: false, captureSystemKeys: true));
+    }
+
     [DllImport("user32", CharSet = CharSet.Unicode)]
     private static extern nint CreateWindowExW(uint exStyle, string cls, string? name, uint style, int x, int y, int w, int h,
         nint parent, nint menu, nint instance, nint param);

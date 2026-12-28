@@ -60,17 +60,21 @@ internal sealed class WindowKeyboard : IDisposable
         if (action < 0 || GetForegroundWindow() != window) return CallNextHookEx(0, action, message, data);
         var k = *(KeyData*)data;
         bool down = (k.Flags & 0x80) == 0;
-        // Windows reports Pause and NumLock using the same make code.
-        int code = k.VirtualKey switch
-        {
-            0x13 => 0x145, 0x90 => 0x45,
-            _ => (int)k.Scan | ((k.Flags & 1) != 0 ? 0x100 : 0)
-        };
+        int code = PhysicalCode(k.VirtualKey, k.Scan, k.Flags);
         var route = routing.Route(code, down, (k.Flags & 0x20) != 0, CaptureSystemKeys);
         if (route == KeyDestination.StartWindowsSwitcher) switching();
         if (route is KeyDestination.Remote or KeyDestination.Both) enqueue(code, down);
         return route == KeyDestination.Remote ? 1 : CallNextHookEx(0, action, message, data);
     }
+
+    /// <summary>The <see cref="PhysicalKeys"/> code for a low-level keyboard hook event.</summary>
+    internal static int PhysicalCode(uint virtualKey, uint scan, uint flags) => virtualKey switch
+    {
+        // Windows reports Pause and NumLock using the same make code.
+        0x13 => 0x145, 0x90 => 0x45,
+        0xa1 => (int)scan, // Right Shift is flagged as extended but has no E0 prefix.
+        _ => (int)scan | ((flags & 1) != 0 ? 0x100 : 0)
+    };
 
     private nint WindowProc(nint hwnd, uint msg, nuint wp, nint lp, nuint id, nuint data)
     {

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- Send the right Shift key to the Mac from Windows
+
 ## [0.4.7] - 2026-12-28
 
 ### Added

@@ -117,7 +117,13 @@ public sealed partial class RfbSession
             else
             {
                 var local = ((IPEndPoint)client.Client.LocalEndPoint!).Address;
-                try { created = new(local, requested.Audio, requested.Video, PendingDisplayRequest, retry); }
+                try
+                {
+                    created = new(local, requested.Audio, requested.Video, PendingDisplayRequest, retry)
+                    {
+                        RoundTripMs = GetTcpRoundTripTimeMs
+                    };
+                }
                 catch (SocketException error)
                 {
                     bindError = error.Message;

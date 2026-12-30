@@ -82,6 +82,13 @@ on. Once video packets arrive out of order, the receiver allows up to 20 ms
 for gaps across the strips for one second. The 64-packet replay window still
 limits each strip. Audio retains its 10 ms wait.
 
+After losing a reference, the receiver requests a keyframe immediately unless
+an early request already covered the gap. On each new recovery it reads the
+control connection's smoothed round-trip time. With video still arriving,
+it allows one round trip plus 35 ms for a response, bounded to 160–500 ms.
+The [retry experiments](video-retries.md) cover missing replies, idle screens
+and differences between the TCP and UDP paths.
+
 The [video experiments](video-experiments.md) compare the old and new policies
 on the same simulated paths, including the effect of feedback on the sender.
 

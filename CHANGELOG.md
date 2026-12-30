@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- Adapt HEVC keyframe retries to connection latency to reduce duplicate requests on long-distance connections
+
 ## [0.4.8] - 2026-12-30
 
 ### Added

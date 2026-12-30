@@ -101,6 +101,7 @@ public class VideoPipelineTests
     public void JitterReordersFragmentsButAllFourStripsArriveBeforeExpiry()
     {
         using var link = new VideoTestLink(seed: 26) { JitterUs = 4000 };
+        link.Pictures.RoundTripMs = () => throw new InvalidOperationException("RTT sampled without recovery");
         for (ushort seq = 1; seq <= 16; seq++)
         {
             int flags = seq == 1 ? 0x80 : seq == 16 ? 0x40 : 0;
@@ -242,6 +243,59 @@ public class VideoPipelineTests
         link.AdvanceTo(24000);
         Assert.Equal([24000], link.Refreshes);
         Assert.Equal(1, link.Pictures.RecoveryAttempts);
+    }
+
+    [Fact]
+    public void ARefreshStillOnItsRoundTripDoesNotTriggerAnotherIdr()
+    {
+        using var link = new VideoTestLink();
+        link.Pictures.RoundTripMs = () => 237;
+        StartGap(link);
+        link.Send(202000, 5, [2, 1, 0, 3, 7]);
+        link.Send(252000, 6, [2, 1, 0, 4, 7]);
+        link.Send(265000, 7, Keyframe(5));
+        link.AdvanceTo(270000);
+        Assert.Equal([5], link.ReadPictures());
+        Assert.Equal([2000], link.Refreshes);
+    }
+
+    [Theory]
+    [InlineData(12, 162000, 322000)]
+    [InlineData(237, 274000, 546000)]
+    [InlineData(1500, 502000, 1002000)]
+    public void ALongRoundTripDelaysTheFirstRetryWithoutMultiplyingLaterBackoff(
+        int rttMs, int firstRetry, int secondRetry)
+    {
+        using var link = new VideoTestLink();
+        int reads = 0;
+        link.Pictures.RoundTripMs = () => { reads++; return rttMs; };
+        StartGap(link);
+        link.Send(firstRetry - 1, 5, [2, 1, 0, 3, 7]);
+        link.Send(firstRetry, 6, [2, 1, 0, 4, 7]);
+        link.Send(secondRetry - 1, 7, [2, 1, 0, 5, 7]);
+        link.Send(secondRetry, 8, [2, 1, 0, 6, 7]);
+        link.AdvanceTo(secondRetry);
+        Assert.Equal([2000, firstRetry, secondRetry], link.Refreshes);
+        Assert.Equal(1, reads);
+    }
+
+    [Fact]
+    public void ANewLossUsesTheCurrentRouteEstimate()
+    {
+        using var link = new VideoTestLink();
+        double rtt = 237;
+        link.Pictures.RoundTripMs = () => rtt;
+        StartGap(link);
+        link.Send(240000, 5, Keyframe(3));
+        link.AdvanceTo(240000);
+        Assert.Equal([3], link.ReadPictures());
+
+        rtt = 12;
+        link.Send(1200000, 6, Fragment(4, 0x80), marker: false);
+        link.Send(1201000, 8, Fragment(4, 0x40));
+        link.Send(1361000, 9, [2, 1, 0, 5, 7]);
+        link.AdvanceTo(1361000);
+        Assert.Equal([2000, 1201000, 1361000], link.Refreshes);
     }
 
     [Fact]

@@ -54,6 +54,7 @@ public sealed class MediaSession : IDisposable
     private MediaEndReason? endReason;
 
     private readonly HevcVideoReceiver pictures;
+    internal Func<double?>? RoundTripMs { init => pictures.RoundTripMs = value; }
     private readonly TaskCompletionSource? retryStartup;
     internal Task? RetryStartup => retryStartup?.Task;
     private readonly TimeSpan initialAnswerTimeout;

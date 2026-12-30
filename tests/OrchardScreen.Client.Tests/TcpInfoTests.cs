@@ -19,13 +19,13 @@ public class TcpInfoTests
         await peer.GetStream().ReadExactlyAsync(new byte[1], token);
 
         Socket socket = client.Client;
-        var rtt = WindowsTcpInfo.RoundTripTimeMs(socket);
-        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063))
+        var rtt = TcpInfo.RoundTripTimeMs(socket);
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063) || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
             Assert.InRange(Assert.IsType<double>(rtt), 0, 5000);
         else
             Assert.Null(rtt);
 
         client.Dispose();
-        Assert.Null(WindowsTcpInfo.RoundTripTimeMs(socket));
+        Assert.Null(TcpInfo.RoundTripTimeMs(socket));
     }
 }

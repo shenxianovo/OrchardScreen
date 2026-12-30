@@ -21,6 +21,8 @@ internal sealed class HevcVideoReceiver(bool retry = false)
     private bool waitingForIdr;
     private ushort? restartDon;
     private long? lastRefresh;
+    internal Func<double?>? RoundTripMs { get; set; }
+    private long? retryFloor;
     private long? lastEarlyAttempt;
     private (FragmentGap Gap, long Sent)? earlyRefreshSent;
     private long answeredAt;
@@ -120,6 +122,11 @@ internal sealed class HevcVideoReceiver(bool retry = false)
     private void StartRecoveryDeadline(long now)
     {
         if (RecoveryStarted is not null) return;
+        // Sample the control connection once per loss episode. A refresh must
+        // traverse both directions and wait for the encoder's next frame.
+        retryFloor = RoundTripMs?.Invoke() is double rtt
+            ? (long)(Math.Clamp(rtt + 35, 160, 500) * Stopwatch.Frequency / 1000)
+            : null;
         RecoveryAttempts++;
         RecoveryStarted = now;
     }
@@ -142,9 +149,15 @@ internal sealed class HevcVideoReceiver(bool retry = false)
         // arriving without a usable base IDR, then back off to the normal cadence.
         if (lastRefresh is long sent)
         {
-            long interval = receiving && waitingForIdr && !Depacketizer.ReceivingIdr(Assembler.BaseSsrc, now)
-                ? Math.Clamp(2 * (sent - started), Stopwatch.Frequency / 5, Stopwatch.Frequency)
-                : Stopwatch.Frequency;
+            long interval = Stopwatch.Frequency;
+            if (receiving && waitingForIdr && !Depacketizer.ReceivingIdr(Assembler.BaseSsrc, now))
+            {
+                // Give a lost first request another chance at the same interval,
+                // then double. Keep the original schedule without a socket estimate.
+                interval = retryFloor is long floor
+                    ? Math.Clamp(sent - started, floor, Stopwatch.Frequency)
+                    : Math.Clamp(2 * (sent - started), Stopwatch.Frequency / 5, Stopwatch.Frequency);
+            }
             if (now - sent < interval) return false;
         }
         lastRefresh = now;

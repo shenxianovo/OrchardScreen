@@ -58,9 +58,9 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
     public event Action<FrameUpdate>? FrameUpdated;
     public event Action<CursorShape>? CursorChanged;
     public event Action<UpdateStats>? UpdateMeasured;
-    /// <summary>The Windows TCP stack's current RTT estimate for the RFB control socket, in milliseconds.</summary>
+    /// <summary>The TCP stack's smoothed RTT for the RFB control socket in milliseconds, when available.</summary>
     public double? GetTcpRoundTripTimeMs() =>
-        ready && !disposed ? WindowsTcpInfo.RoundTripTimeMs(client.Client) : null;
+        ready && !disposed ? TcpInfo.RoundTripTimeMs(client.Client) : null;
     internal Experiment Probe { get; set; } = new();
 
     public async Task ConnectAsync(Func<CancellationToken, ValueTask<string?>> password, CancellationToken ct = default)

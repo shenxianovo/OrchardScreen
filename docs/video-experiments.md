@@ -5,10 +5,13 @@ arrives. In the development runs with occasional delayed packets and no
 erasures, the original receiver assembled 39.35% of canvases within 120 ms.
 The new receiver assembled 99.92%. On the clean LAN both scored 100%.
 
+The results below describe v0.4.8. The [RTT follow-up](video-retries.md)
+compares the current retry policy with that release.
+
 ## Reproduction
 
 Use .NET 11, Python 3.12 or later and a clone containing commit
-`5c5c5c567ae1f0a22ac8c10e82ebcd90627622df`. From the repository root run
+`5c5c5c567ae1f0a22ac8c10e82ebcd90627622df`. For the exact tables, run the following at `v0.4.8`
 
 ```sh
 python3 tests/VideoLab/compare.py dev out/video --stages

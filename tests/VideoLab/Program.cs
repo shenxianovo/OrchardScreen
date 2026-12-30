@@ -3,10 +3,55 @@ using OrchardScreen.Client;
 using OrchardScreen.Client.Tests;
 
 CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
-if (args.Length is not (2 or 4) || args[0] is not ("dev" or "validation" or "stress" or "test"))
-    throw new ArgumentException("Use dev|validation|stress|test output.csv [profile seed]");
+if (args.Length is not (2 or 4) || args[0] is not ("dev" or "validation" or "stress" or "test" or "rtt" or "routes" or "encoder"))
+    throw new ArgumentException("Use dev|validation|stress|test|rtt|routes|encoder output.csv [profile seed]");
 
-Profile[] profiles = args[0] == "test" ?
+Profile[] profiles = args[0] == "encoder" ?
+    (from rtt in new[] { 10, 80, 150 }
+     from delay in new[] { 15, 40 }
+     select new Profile($"rtt-{rtt}-encode-{delay}", 30, 4, 9, _ => 23, 140, rtt * 500, rtt * 500,
+         Loss: 0.0006, EncoderUs: delay * 1000)).ToArray()
+    : args[0] == "routes" ?
+[
+    new("office-fifo", 50, 4, 13, _ => 39, 75, 7000, 9000, Fifo: 5000, Pace: 0.3),
+    new("apartment", 60, 4, 10, _ => 22, 65, 9000, 20000, Jitter: 3500,
+        Tail: 0.0013, Delay: 15000, Loss: 0.00045, FeedbackLoss: 0.08),
+    new("shared", 40, 4, 9, t => 14 + 6 * Math.Cos(4 * t), 85, 17000, 46000,
+        Fifo: 6300, Loss: 0.00038, FeedbackLoss: 0.13, Gain: 0.15),
+    new("regional", 30, 1, 8, _ => 20, 130, 42000, 71000, Loss: 0.0012, FeedbackLoss: 0.23),
+    new("ferry", 40, 4, 9, _ => 25, 100, 45000, 119000, EncoderUs: 13000,
+        Outage: t => t % 1.86 is > 1.22 and < 1.33, FeedbackLoss: 0.16),
+    new("remote-office", 50, 4, 11, _ => 27, 140, 81000, 117000, Loss: 0.00073, KeyScale: 3.5),
+    new("sat-return", 30, 4, 7, _ => 16, 155, 55000, 246000, Loss: 0.0005,
+        EncoderUs: 12000, FeedbackLoss: 0.12, KeyScale: 2.7),
+    new("reverse-loss", 40, 4, 10, _ => 27, 145, 72000, 159000, Loss: 0.00063,
+        FeedbackLoss: 0.34, EncoderUs: 6000),
+    new("far", 24, 1, 8, _ => 23, 145, 64000, 305000, Loss: 0.0007, FeedbackLoss: 0.16),
+    new("buffered", 30, 4, 12, _ => 30, 200, 52000, 190000, Fifo: 11500,
+        KeyScale: 5, Loss: 0.00035, EncoderUs: 32000),
+    new("slow-control", 50, 4, 9, _ => 21, 100, 39000, 84000, Loss: 0.00063,
+        RttScale: 1.85, FeedbackLoss: 0.14),
+    new("fast-control", 50, 4, 10, _ => 29, 120, 67000, 180000, Loss: 0.00062,
+        RttScale: 0.68, FeedbackLoss: 0.07)
+] : args[0] == "rtt" ?
+[
+    new("campus", 60, 4, 12, _ => 41, 65, 5000, 6000, Jitter: 500),
+    new("local-loss", 50, 4, 9, _ => 24, 55, 11000, 14000, Loss: 0.001, FeedbackLoss: 0.16),
+    new("last-mile", 40, 4, 11, t => t % 2.5 < 1.1 ? 13 : 22, 95, 22000, 73000,
+        Jitter: 1200, FeedbackLoss: 0.22, Loss: 0.0003),
+    new("continental", 30, 1, 8, _ => 22, 125, 67000, 98000, Loss: 0.0008, KeyScale: 2),
+    new("ocean", 50, 4, 10, _ => 29, 125, 83000, 132000, Loss: 0.0005, EncoderUs: 7000),
+    new("relay", 24, 4, 8, _ => 20, 180, 68000, 185000, Loss: 0.00065, KeyScale: 3.4),
+    new("return-fade", 30, 4, 9, _ => 24, 130, 58000, 171000, Loss: 0.00075, FeedbackLoss: 0.29),
+    new("blackholes", 40, 4, 8, _ => 22, 100, 63000, 211000, FeedbackLoss: 0.12,
+        Outage: t => t % 2.1 is > 1.42 and < 1.54),
+    new("slow-encoder", 30, 4, 10, _ => 26, 190, 61000, 163000,
+        EncoderUs: 42000, Loss: 0.0004, KeyScale: 4.6),
+    new("long-reverse", 30, 1, 7, _ => 19, 120, 70000, 276000, Loss: 0.00055, FeedbackLoss: 0.08),
+    new("tcp-under", 40, 4, 9, _ => 21, 115, 76000, 162000, Loss: 0.0006, RttScale: 0.62),
+    new("tcp-over", 50, 4, 10, _ => 25, 105, 27000, 94000, Loss: 0.0007,
+        FeedbackLoss: 0.12, RttScale: 2.3)
+] : args[0] == "test" ?
 [
     new("downstairs", 40, 4, 15, t => 27 - Math.Min(4, (int)t) * 5, 75, 11000, 16000,
         Jitter: 2300, FeedbackLoss: 0.06, Gain: 0.22),
@@ -73,9 +118,13 @@ Profile[] profiles = args[0] == "test" ?
         KeyScale: 4.5, FeedbackLoss: 0.08)
 ];
 
-int firstSeed = args[0] switch { "dev" => 101, "stress" => 73001, "test" => 974101, _ => 1501 };
+int firstSeed = args[0] switch
+{
+    "dev" => 101, "stress" => 73001, "test" => 974101, "rtt" => 860201,
+    "routes" => 410401, "encoder" => 223501, _ => 1501
+};
 var runs = from p in profiles
-           from seed in Enumerable.Range(firstSeed, args[0] == "dev" ? 8 : 24)
+           from seed in Enumerable.Range(firstSeed, args[0] switch { "dev" => 8, "routes" => 40, _ => 24 })
            where args.Length == 2 || (args[2] == p.Name && int.Parse(args[3]) == seed)
            select (p, seed);
 var rows = runs.AsParallel().AsOrdered().WithDegreeOfParallelism(4)
@@ -108,6 +157,13 @@ static string Play(Profile p, int seed, bool trace)
     }
     using var link = new VideoTestLink { MaxQueueUs = p.QueueMs * 1000, CapacityAt = Capacity, PathArrival = Arrival };
     link.Pictures.RequireInitialCanvas();
+#if !LEGACY_RECEIVER
+    // Model an imperfect control-socket reading independent of media delivery.
+    // The receiver sees one sample per recovery, never the delivery schedule.
+    double rtt = (p.ForwardUs + p.ReverseUs) / 1000d * p.RttScale * (0.92 + 0.16 * random.NextDouble())
+        + random.NextDouble() * 9;
+    link.Pictures.RoundTripMs = () => rtt;
+#endif
     int Capture(int frame) => frame * 1_000_000 / p.Fps;
     var sequences = new ushort[p.Strips];
     var sizes = new int[frames];
@@ -158,7 +214,7 @@ static string Play(Profile p, int seed, bool trace)
     link.OnRefresh = us =>
     {
         bool lost = FeedbackLost(us);
-        if (!lost) requests.Enqueue(us + p.ReverseUs);
+        if (!lost) requests.Enqueue(us + p.ReverseUs + p.EncoderUs);
         if (trace) Trace(us, lost ? "FIR lost" : "FIR");
     };
 
@@ -249,4 +305,4 @@ static int Mix(int id)
 internal sealed record Profile(string Name, int Fps, int Strips, double Demand, Func<double, double> Mbps,
     int QueueMs, int ForwardUs, int ReverseUs, int Jitter = 0, double Tail = 0, int Delay = 0,
     double Loss = 0, Func<double, bool>? Outage = null, double FeedbackLoss = 0, double Gain = 0.35,
-    double KeyScale = 2.8, int Batch = 0, int Fifo = 0, double Pace = 0);
+    double KeyScale = 2.8, int Batch = 0, int Fifo = 0, double Pace = 0, int EncoderUs = 0, double RttScale = 1);
